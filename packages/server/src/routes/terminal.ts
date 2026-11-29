@@ -1,10 +1,10 @@
-import { Router } from 'express';
+import { Router, type Router as ExpressRouter } from 'express';
 import type { IncomingMessage } from 'http';
 import type { Duplex } from 'stream';
 import { WebSocketServer } from 'ws';
 import { listTmuxAgents, TmuxRelay } from '../services/tmux-relay.js';
 
-export const terminalRouter = Router();
+export const terminalRouter: ExpressRouter = Router();
 
 terminalRouter.get('/agents', (_req, res) => {
   const agents = listTmuxAgents();
