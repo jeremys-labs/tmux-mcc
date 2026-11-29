@@ -69,6 +69,7 @@ export function writeBuildReceipt({
   const graph = currentServerGraph(entry);
   const receipt = {
     schema_version: 1,
+    source_scope: 'relative imports rooted at packages/server/src/index.ts; linked workspace package dist not covered',
     source_revision: revision,
     server_graph_sha256: graph.digest,
     server_graph_files: graph.files.map((file) => path.relative(repoRoot, file)),

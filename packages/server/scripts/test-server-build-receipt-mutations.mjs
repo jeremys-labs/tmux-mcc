@@ -13,7 +13,12 @@ const mutations = [
   ['match', "return { state: 'match', receipt };", "return { state: 'mismatch', receipt };", 'reports match'],
   ['mismatch', "if (receipt.schema_version !== 1 || receipt.server_graph_sha256 !== current.digest) {", 'if (false) {', 'reports mismatch'],
   ['missing', 'if (!fs.existsSync(receiptPath)) {', 'if (false) {', 'reports missing'],
-  ['unrelated', "return { state: 'match', receipt };", "return { state: 'mismatch', receipt };", 'does not warn'],
+  [
+    'unrelated-over-inclusion',
+    '  return [...found].sort();',
+    "  return [...new Set([...found, ...fs.readdirSync(path.dirname(entry)).filter((name) => name.endsWith('.ts')).map((name) => path.join(path.dirname(entry), name))])].sort();",
+    'does not warn',
+  ],
 ];
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'server-receipt-mutations-'));

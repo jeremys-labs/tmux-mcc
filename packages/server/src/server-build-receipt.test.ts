@@ -73,6 +73,7 @@ describe('server build receipt', () => {
     expect(fs.existsSync(f.receiptPath)).toBe(false);
     expect(run(0).status).toBe(0);
     expect(JSON.parse(fs.readFileSync(f.receiptPath, 'utf8'))).toMatchObject({
+      source_scope: 'relative imports rooted at packages/server/src/index.ts; linked workspace package dist not covered',
       source_revision: 'b'.repeat(40),
     });
   });
