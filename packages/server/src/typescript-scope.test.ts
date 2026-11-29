@@ -68,9 +68,13 @@ describe('TypeScript evidence scope', () => {
       fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'),
     );
 
-    expect(packageJson.scripts.build).toBe(
-      'node scripts/typescript-scope.mjs --emit',
+    expect(packageJson.scripts.build).toBe('node scripts/build-server.mjs');
+    const buildWrapper = fs.readFileSync(
+      path.join(packageRoot, 'scripts', 'build-server.mjs'),
+      'utf8',
     );
+    expect(buildWrapper).toContain("path.join(scriptsDir, 'typescript-scope.mjs')");
+    expect(buildWrapper).toContain("[emitScript, '--emit']");
     expect(packageJson.scripts.typecheck).toBe(
       'node scripts/typescript-scope.mjs --assert-full',
     );
