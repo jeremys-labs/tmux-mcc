@@ -188,6 +188,34 @@ describe('open brain runtime', () => {
     );
   });
 
+  it('refuses a successful HTTP response with no MCP result content', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => 'event: message\ndata: {"jsonrpc":"2.0","id":1}\n\n',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(callOpenBrainTool(
+      { agentId: 'eli', endpointUrl: 'https://example.test/open-brain' },
+      'capture_agent_memory',
+      { content: 'must not become a silent success' },
+    )).rejects.toThrow('Open Brain MCP response missing result.content');
+  });
+
+  it('refuses a truncated MCP response rather than treating it as empty', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => 'event: message\ndata: {"jsonrpc":"2.0","result":',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(callOpenBrainTool(
+      { agentId: 'eli', endpointUrl: 'https://example.test/open-brain' },
+      'capture_agent_memory',
+      { content: 'truncated response' },
+    )).rejects.toBeInstanceOf(SyntaxError);
+  });
+
   it('throws when streamable MCP responses return isError', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
