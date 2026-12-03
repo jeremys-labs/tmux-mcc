@@ -50,15 +50,43 @@ describe('runtime launch roster admission', () => {
       .toThrow('unreadable JSON');
   });
 
+  it.each([
+    ['a non-active status even when reachable', {
+      status: 0,
+      stdout: JSON.stringify({
+        contract: 1, ok: true, error: null,
+        recipients: { eli: { status: 'dormant', reachable: true } },
+      }), stderr: '', error: undefined,
+    }],
+    ['an unsupported contract', {
+      status: 0,
+      stdout: JSON.stringify({
+        contract: 2, ok: true, error: null,
+        recipients: { eli: { status: 'active', reachable: true } },
+      }), stderr: '', error: undefined,
+    }],
+    ['a nonzero process exit even when the payload says active', {
+      status: 1,
+      stdout: JSON.stringify({
+        contract: 1, ok: true, error: null,
+        recipients: { eli: { status: 'active', reachable: true } },
+      }), stderr: '', error: undefined,
+    }],
+  ])('fails closed for %s', (_label, result) => {
+    expect(() => assertActiveRosterAgent('eli', { run: vi.fn(() => result) as never }))
+      .toThrow('Runtime launch refused for eli');
+  });
+
   it.each(['claude', 'codex'])(
     'a dormant fixture never reaches the %s plan or runtime spawn',
     (runtime) => {
       const buildPlan = vi.fn();
       const spawnRuntime = vi.fn();
+      const admit = vi.fn(() => { throw new Error('roster status is dormant'); });
       expect(() => runRuntimeLaunch(
         ['--agent', 'sleepy', '--runtime', runtime, '--cd', '/tmp/sleepy'],
         {
-          admit: () => { throw new Error('roster status is dormant'); },
+          admit,
           buildPlan: buildPlan as never,
           parseRuntime: vi.fn() as never,
           projectMcp: vi.fn(),
@@ -66,6 +94,7 @@ describe('runtime launch roster admission', () => {
           write: vi.fn(),
         },
       )).toThrow('roster status is dormant');
+      expect(admit).toHaveBeenCalledWith('sleepy');
       expect(buildPlan).not.toHaveBeenCalled();
       expect(spawnRuntime).not.toHaveBeenCalled();
     },
@@ -76,6 +105,7 @@ describe('runtime launch roster admission', () => {
     (runtime) => {
       const child = new EventEmitter();
       const spawnRuntime = vi.fn(() => child);
+      const admit = vi.fn();
       const plan: RuntimeLaunchPlan = {
         agent: 'eli', runtime, command: `launch-${runtime}`, args: ['--fixture'],
         cwd: '/tmp/eli', env: {},
@@ -83,7 +113,7 @@ describe('runtime launch roster admission', () => {
       runRuntimeLaunch(
         ['--agent', 'eli', '--runtime', runtime, '--cd', '/tmp/eli'],
         {
-          admit: vi.fn(),
+          admit,
           buildPlan: vi.fn(() => plan),
           parseRuntime: vi.fn(() => runtime),
           projectMcp: vi.fn(),
@@ -91,6 +121,7 @@ describe('runtime launch roster admission', () => {
           write: vi.fn(),
         },
       );
+      expect(admit).toHaveBeenCalledWith('eli');
       expect(spawnRuntime).toHaveBeenCalledWith(
         `launch-${runtime}`, ['--fixture'], expect.objectContaining({ cwd: '/tmp/eli' }),
       );
@@ -103,10 +134,11 @@ describe('runtime launch roster admission', () => {
       const buildPlan = vi.fn();
       const spawnRuntime = vi.fn();
       const readFile = vi.fn();
+      const admit = vi.fn(() => { throw new Error('roster status is dormant'); });
       expect(() => runScheduledRuntimeJob(
         ['--agent', 'sleepy', '--runtime', runtime, '--prompt-file', '/tmp/prompt'],
         {
-          admit: () => { throw new Error('roster status is dormant'); },
+          admit,
           buildPlan: buildPlan as never,
           parseRuntime: vi.fn() as never,
           runtimeFromExecutor: vi.fn() as never,
@@ -115,6 +147,7 @@ describe('runtime launch roster admission', () => {
           write: vi.fn(),
         },
       )).toThrow('roster status is dormant');
+      expect(admit).toHaveBeenCalledWith('sleepy');
       expect(readFile).not.toHaveBeenCalled();
       expect(buildPlan).not.toHaveBeenCalled();
       expect(spawnRuntime).not.toHaveBeenCalled();
@@ -126,6 +159,7 @@ describe('runtime launch roster admission', () => {
     (runtime) => {
       const child = new EventEmitter();
       const spawnRuntime = vi.fn(() => child);
+      const admit = vi.fn();
       const plan = {
         agent: 'eli', runtime, command: `scheduled-${runtime}`, args: ['--fixture'],
         cwd: '/tmp/eli', env: {},
@@ -133,7 +167,7 @@ describe('runtime launch roster admission', () => {
       runScheduledRuntimeJob(
         ['--agent', 'eli', '--runtime', runtime, '--prompt-file', '/tmp/prompt'],
         {
-          admit: vi.fn(),
+          admit,
           buildPlan: vi.fn(() => plan) as never,
           parseRuntime: vi.fn(() => runtime),
           runtimeFromExecutor: vi.fn() as never,
@@ -142,6 +176,7 @@ describe('runtime launch roster admission', () => {
           write: vi.fn(),
         },
       );
+      expect(admit).toHaveBeenCalledWith('eli');
       expect(spawnRuntime).toHaveBeenCalledWith(
         `scheduled-${runtime}`, ['--fixture'], expect.objectContaining({ cwd: '/tmp/eli' }),
       );

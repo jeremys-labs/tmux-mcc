@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import fs from 'fs';
 import { pathToFileURL } from 'url';
 import { buildRuntimeLaunchPlan, parseSupportedRuntime } from './services/runtime-launch-plan.js';
 import { assertActiveRosterAgent } from './services/runtime-launch-admission.js';
@@ -80,7 +81,7 @@ export function runRuntimeLaunch(
   const parsed = parseArgs(argv);
 
   // Admission is before plan construction and before either runtime-specific side effect.
-  // A dormant/retired/unrostered agent therefore reaches neither Claude nor Codex launch.
+  // This launcher therefore reaches neither runtime for a dormant/retired/unrostered agent.
   dependencies.admit(parsed.agent);
 
   const runtime = dependencies.parseRuntime(parsed.runtime);
@@ -122,6 +123,7 @@ export function runRuntimeLaunch(
   return child;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1]
+    && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
   runRuntimeLaunch(process.argv.slice(2));
 }
