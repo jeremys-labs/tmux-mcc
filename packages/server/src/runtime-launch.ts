@@ -1,5 +1,8 @@
 import { spawn } from 'child_process';
+import fs from 'fs';
+import { pathToFileURL } from 'url';
 import { buildRuntimeLaunchPlan, parseSupportedRuntime } from './services/runtime-launch-plan.js';
+import { assertActiveRosterAgent } from './services/runtime-launch-admission.js';
 import { projectRuntimeMcpServers } from './services/runtime-mcp-projection.js';
 
 type ParsedArgs = {
@@ -10,7 +13,7 @@ type ParsedArgs = {
   dryRun: boolean;
 };
 
-function parseArgs(argv: string[]): ParsedArgs {
+export function parseArgs(argv: string[]): ParsedArgs {
   const parsed: ParsedArgs = {
     agent: '',
     runtime: process.env.LAUNCH_RUNTIME ?? 'claude',
@@ -53,40 +56,74 @@ function parseArgs(argv: string[]): ParsedArgs {
   return parsed;
 }
 
-const parsed = parseArgs(process.argv.slice(2));
-const runtime = parseSupportedRuntime(parsed.runtime);
-const plan = buildRuntimeLaunchPlan({
-  agent: parsed.agent,
-  agentDir: parsed.agentDir,
-  runtime,
-  model: parsed.model || undefined,
-});
+type RuntimeLaunchDependencies = {
+  admit: typeof assertActiveRosterAgent;
+  buildPlan: typeof buildRuntimeLaunchPlan;
+  parseRuntime: typeof parseSupportedRuntime;
+  projectMcp: typeof projectRuntimeMcpServers;
+  spawnRuntime: typeof spawn;
+  write: (value: string) => void;
+};
 
-if (parsed.dryRun) {
-  process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
-  process.exit(0);
-}
+const defaultDependencies: RuntimeLaunchDependencies = {
+  admit: assertActiveRosterAgent,
+  buildPlan: buildRuntimeLaunchPlan,
+  parseRuntime: parseSupportedRuntime,
+  projectMcp: projectRuntimeMcpServers,
+  spawnRuntime: spawn,
+  write: (value) => process.stdout.write(value),
+};
 
-if (runtime === 'claude') {
-  projectRuntimeMcpServers({
+export function runRuntimeLaunch(
+  argv: string[],
+  dependencies: RuntimeLaunchDependencies = defaultDependencies,
+) {
+  const parsed = parseArgs(argv);
+
+  // Admission is before plan construction and before either runtime-specific side effect.
+  // This launcher therefore reaches neither runtime for a dormant/retired/unrostered agent.
+  dependencies.admit(parsed.agent);
+
+  const runtime = dependencies.parseRuntime(parsed.runtime);
+  const plan = dependencies.buildPlan({
     agent: parsed.agent,
     agentDir: parsed.agentDir,
+    runtime,
+    model: parsed.model || undefined,
   });
+
+  if (parsed.dryRun) {
+    dependencies.write(`${JSON.stringify(plan, null, 2)}\n`);
+    return null;
+  }
+
+  if (runtime === 'claude') {
+    dependencies.projectMcp({
+      agent: parsed.agent,
+      agentDir: parsed.agentDir,
+    });
+  }
+
+  const child = dependencies.spawnRuntime(plan.command, plan.args, {
+    cwd: plan.cwd,
+    env: {
+      ...process.env,
+      ...plan.env,
+    },
+    stdio: 'inherit',
+  });
+
+  child.on('exit', (code, signal) => {
+    if (signal) {
+      process.kill(process.pid, signal);
+      return;
+    }
+    process.exit(code ?? 1);
+  });
+  return child;
 }
 
-const child = spawn(plan.command, plan.args, {
-  cwd: plan.cwd,
-  env: {
-    ...process.env,
-    ...plan.env,
-  },
-  stdio: 'inherit',
-});
-
-child.on('exit', (code, signal) => {
-  if (signal) {
-    process.kill(process.pid, signal);
-    return;
-  }
-  process.exit(code ?? 1);
-});
+if (process.argv[1]
+    && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+  runRuntimeLaunch(process.argv.slice(2));
+}

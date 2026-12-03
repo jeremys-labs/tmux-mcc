@@ -1,10 +1,12 @@
 import fs from 'fs';
 import { spawn } from 'child_process';
+import { pathToFileURL } from 'url';
 import {
   buildScheduledRuntimeJobPlan,
   runtimeFromExecutor,
 } from './services/scheduled-runtime-job.js';
 import { parseSupportedRuntime } from './services/runtime-launch-plan.js';
+import { assertActiveRosterAgent } from './services/runtime-launch-admission.js';
 
 type ParsedArgs = {
   agent: string;
@@ -24,7 +26,7 @@ type ParsedArgs = {
   dryRun: boolean;
 };
 
-function parseArgs(argv: string[]): ParsedArgs {
+export function parseArgs(argv: string[]): ParsedArgs {
   const parsed: ParsedArgs = {
     agent: '',
     agentDir: process.cwd(),
@@ -59,48 +61,84 @@ function parseArgs(argv: string[]): ParsedArgs {
   return parsed;
 }
 
-const parsed = parseArgs(process.argv.slice(2));
-const runtime = parsed.runtime
-  ? parseSupportedRuntime(parsed.runtime)
-  : runtimeFromExecutor(parsed.executor, parsed.agentDir);
-const prompt = fs.readFileSync(parsed.promptFile, 'utf8');
-const appendSystemPrompt = parsed.appendSystemPromptFile
-  ? fs.readFileSync(parsed.appendSystemPromptFile, 'utf8')
-  : undefined;
+type ScheduledLaunchDependencies = {
+  admit: typeof assertActiveRosterAgent;
+  buildPlan: typeof buildScheduledRuntimeJobPlan;
+  parseRuntime: typeof parseSupportedRuntime;
+  runtimeFromExecutor: typeof runtimeFromExecutor;
+  readFile: typeof fs.readFileSync;
+  spawnRuntime: typeof spawn;
+  write: (value: string) => void;
+};
 
-const plan = buildScheduledRuntimeJobPlan({
-  agent: parsed.agent,
-  agentDir: parsed.agentDir,
-  runtime,
-  prompt,
-  model: parsed.model,
-  appendSystemPrompt,
-  discordStateDir: parsed.discordStateDir,
-  scheduledJobId: parsed.scheduledJobId ?? process.env.SCHEDULED_JOB_ID,
-  scheduledJobLabel: parsed.scheduledJobLabel ?? process.env.SCHEDULED_JOB_LABEL,
-  awaitingReply: parsed.awaitingReply,
-  bypassSandbox: parsed.bypassSandbox,
-  ignoreUserConfig: parsed.ignoreUserConfig,
-});
+const defaultDependencies: ScheduledLaunchDependencies = {
+  admit: assertActiveRosterAgent,
+  buildPlan: buildScheduledRuntimeJobPlan,
+  parseRuntime: parseSupportedRuntime,
+  runtimeFromExecutor,
+  readFile: fs.readFileSync,
+  spawnRuntime: spawn,
+  write: (value) => process.stdout.write(value),
+};
 
-if (parsed.dryRun) {
-  process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
-  process.exit(0);
+export function runScheduledRuntimeJob(
+  argv: string[],
+  dependencies: ScheduledLaunchDependencies = defaultDependencies,
+) {
+  const parsed = parseArgs(argv);
+
+  // The scheduler is an independent exec path, so it must enforce the same canonical
+  // roster admission before reading prompts, building a plan, or spawning either runtime.
+  dependencies.admit(parsed.agent);
+
+  const runtime = parsed.runtime
+    ? dependencies.parseRuntime(parsed.runtime)
+    : dependencies.runtimeFromExecutor(parsed.executor, parsed.agentDir);
+  const prompt = dependencies.readFile(parsed.promptFile, 'utf8') as string;
+  const appendSystemPrompt = parsed.appendSystemPromptFile
+    ? dependencies.readFile(parsed.appendSystemPromptFile, 'utf8') as string
+    : undefined;
+
+  const plan = dependencies.buildPlan({
+    agent: parsed.agent,
+    agentDir: parsed.agentDir,
+    runtime,
+    prompt,
+    model: parsed.model,
+    appendSystemPrompt,
+    discordStateDir: parsed.discordStateDir,
+    scheduledJobId: parsed.scheduledJobId ?? process.env.SCHEDULED_JOB_ID,
+    scheduledJobLabel: parsed.scheduledJobLabel ?? process.env.SCHEDULED_JOB_LABEL,
+    awaitingReply: parsed.awaitingReply,
+    bypassSandbox: parsed.bypassSandbox,
+    ignoreUserConfig: parsed.ignoreUserConfig,
+  });
+
+  if (parsed.dryRun) {
+    dependencies.write(`${JSON.stringify(plan, null, 2)}\n`);
+    return null;
+  }
+
+  const child = dependencies.spawnRuntime(plan.command, plan.args, {
+    cwd: plan.cwd,
+    env: {
+      ...process.env,
+      ...plan.env,
+    },
+    stdio: 'inherit',
+  });
+
+  child.on('exit', (code, signal) => {
+    if (signal) {
+      process.kill(process.pid, signal);
+      return;
+    }
+    process.exit(code ?? 1);
+  });
+  return child;
 }
 
-const child = spawn(plan.command, plan.args, {
-  cwd: plan.cwd,
-  env: {
-    ...process.env,
-    ...plan.env,
-  },
-  stdio: 'inherit',
-});
-
-child.on('exit', (code, signal) => {
-  if (signal) {
-    process.kill(process.pid, signal);
-    return;
-  }
-  process.exit(code ?? 1);
-});
+if (process.argv[1]
+    && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) {
+  runScheduledRuntimeJob(process.argv.slice(2));
+}
