@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events';
 import { describe, expect, it, vi } from 'vitest';
 import { runRuntimeLaunch } from '../runtime-launch.js';
+import { runScheduledRuntimeJob } from '../runtime-scheduled-job.js';
 import { assertActiveRosterAgent } from './runtime-launch-admission.js';
 import type { RuntimeLaunchPlan } from './runtime-launch-plan.js';
 
@@ -25,7 +26,7 @@ describe('runtime launch roster admission', () => {
     expect(run).toHaveBeenCalledWith(
       '/usr/bin/python3',
       ['/Volumes/Repo-Drive/agents/SHARED/scripts/roster.py', '--reachable', 'eli', '--json'],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', timeout: 5_000 },
     );
   });
 
@@ -92,6 +93,57 @@ describe('runtime launch roster admission', () => {
       );
       expect(spawnRuntime).toHaveBeenCalledWith(
         `launch-${runtime}`, ['--fixture'], expect.objectContaining({ cwd: '/tmp/eli' }),
+      );
+    },
+  );
+
+  it.each(['claude', 'codex'] as const)(
+    'a dormant scheduled fixture reaches neither the %s plan nor runtime spawn',
+    (runtime) => {
+      const buildPlan = vi.fn();
+      const spawnRuntime = vi.fn();
+      const readFile = vi.fn();
+      expect(() => runScheduledRuntimeJob(
+        ['--agent', 'sleepy', '--runtime', runtime, '--prompt-file', '/tmp/prompt'],
+        {
+          admit: () => { throw new Error('roster status is dormant'); },
+          buildPlan: buildPlan as never,
+          parseRuntime: vi.fn() as never,
+          runtimeFromExecutor: vi.fn() as never,
+          readFile: readFile as never,
+          spawnRuntime: spawnRuntime as never,
+          write: vi.fn(),
+        },
+      )).toThrow('roster status is dormant');
+      expect(readFile).not.toHaveBeenCalled();
+      expect(buildPlan).not.toHaveBeenCalled();
+      expect(spawnRuntime).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['claude', 'codex'] as const)(
+    'an active scheduled fixture still reaches the %s runtime spawn',
+    (runtime) => {
+      const child = new EventEmitter();
+      const spawnRuntime = vi.fn(() => child);
+      const plan = {
+        agent: 'eli', runtime, command: `scheduled-${runtime}`, args: ['--fixture'],
+        cwd: '/tmp/eli', env: {},
+      };
+      runScheduledRuntimeJob(
+        ['--agent', 'eli', '--runtime', runtime, '--prompt-file', '/tmp/prompt'],
+        {
+          admit: vi.fn(),
+          buildPlan: vi.fn(() => plan) as never,
+          parseRuntime: vi.fn(() => runtime),
+          runtimeFromExecutor: vi.fn() as never,
+          readFile: vi.fn(() => 'prompt') as never,
+          spawnRuntime: spawnRuntime as never,
+          write: vi.fn(),
+        },
+      );
+      expect(spawnRuntime).toHaveBeenCalledWith(
+        `scheduled-${runtime}`, ['--fixture'], expect.objectContaining({ cwd: '/tmp/eli' }),
       );
     },
   );

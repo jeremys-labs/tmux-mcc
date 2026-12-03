@@ -16,6 +16,8 @@ type AdmissionOptions = {
   run?: typeof spawnSync;
 };
 
+const ROSTER_TIMEOUT_MS = 5_000;
+
 /**
  * Refuse runtime admission unless the canonical fleet roster says this agent is active.
  *
@@ -23,13 +25,16 @@ type AdmissionOptions = {
  * closed on an unreadable roster, malformed output, an unknown agent, or any non-active state.
  */
 export function assertActiveRosterAgent(agent: string, options: AdmissionOptions = {}): void {
-  const rosterScript = options.rosterScript ?? process.env.AGENT_ROSTER_SCRIPT ?? DEFAULT_ROSTER;
-  const python = options.python ?? process.env.AGENT_ROSTER_PYTHON ?? '/usr/bin/python3';
+  const rosterScript = options.rosterScript ?? DEFAULT_ROSTER;
+  const python = options.python ?? '/usr/bin/python3';
   const args = [rosterScript, '--reachable', agent, '--json'];
-  const teamMd = options.teamMd ?? process.env.AGENT_ROSTER_TEAM_MD;
+  const teamMd = options.teamMd;
   if (teamMd) args.push('--team-md', teamMd);
 
-  const result = (options.run ?? spawnSync)(python, args, { encoding: 'utf8' });
+  const result = (options.run ?? spawnSync)(python, args, {
+    encoding: 'utf8',
+    timeout: ROSTER_TIMEOUT_MS,
+  });
   if (result.error) {
     throw new Error(`Runtime launch refused for ${agent}: roster check failed: ${result.error.message}`);
   }
