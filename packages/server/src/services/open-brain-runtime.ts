@@ -165,7 +165,7 @@ function parseMcpResponse(raw: string): ToolCallResult {
     }
   }
 
-  return { text: '' };
+  throw new Error('Open Brain MCP response missing result.content');
 }
 
 function sleep(ms: number): Promise<void> {
