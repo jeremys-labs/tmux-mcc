@@ -15,7 +15,8 @@ type AdmissionOptions = {
   teamMd?: string;
   run?: typeof spawnSync;
   sleep?: (ms: number) => void;
-  attempts?: number;
+  deadlineMs?: number;
+  now?: () => number;
 };
 
 const ROSTER_TIMEOUT_MS = 5_000;
@@ -27,12 +28,19 @@ const ROSTER_TIMEOUT_MS = 5_000;
 // Retry rather than simply a longer single timeout: a longer timeout still fails closed on a
 // slow-enough boot, and it pays its whole cost on every genuine failure. Repeated short probes
 // instead sample a load spike that is actively subsiding.
-const ROSTER_ATTEMPTS = 3;
-// Computed, not a lookup table: `attempts` is injectable, and an array of fixed length would
-// hand sleep() an undefined past its end. Doubling also makes "each wait is longer than the
-// last" true by construction rather than by my keeping a literal list in order.
+// A DEADLINE, NOT AN ATTEMPT COUNT. isla's must-change on PR #55: a 3x5s budget is ~16.5s,
+// but today's transient outlasted that -- eli's check timed out at ~11:46:59 and the watchdog
+// did not relaunch dana/simone successfully until ~11:48. A budget shorter than the outage it
+// exists for would have reproduced today exactly.
+const ROSTER_DEADLINE_MS = 120_000;
+// Computed, not a lookup table: an array of fixed length would hand sleep() an undefined past
+// its end once the retry count stopped being a constant. Doubling also makes "each wait is at
+// least as long as the last" true by construction rather than by my keeping a list in order.
+// CAPPED so a long deadline cannot spend most of its budget asleep in one wait.
 const ROSTER_BACKOFF_BASE_MS = 500;
-const backoffFor = (attempt: number): number => ROSTER_BACKOFF_BASE_MS * 2 ** (attempt - 1);
+const ROSTER_BACKOFF_CAP_MS = 10_000;
+const backoffFor = (attempt: number): number =>
+  Math.min(ROSTER_BACKOFF_CAP_MS, ROSTER_BACKOFF_BASE_MS * 2 ** (attempt - 1));
 
 /** Block the calling thread. assertActiveRosterAgent is sync and is called on the launch path. */
 function sleepSync(ms: number): void {
@@ -63,23 +71,31 @@ export function assertActiveRosterAgent(agent: string, options: AdmissionOptions
   const teamMd = options.teamMd;
   if (teamMd) args.push('--team-md', teamMd);
   const sleep = options.sleep ?? sleepSync;
-  const maxAttempts = options.attempts ?? ROSTER_ATTEMPTS;
+  const now = options.now ?? Date.now;
+  const deadlineMs = options.deadlineMs ?? ROSTER_DEADLINE_MS;
+  const startedAt = now();
+  let attempt = 0;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+  while (now() - startedAt < deadlineMs) {
+    attempt += 1;
     const result = (options.run ?? spawnSync)(python, args, {
       encoding: 'utf8',
       timeout: ROSTER_TIMEOUT_MS,
     });
 
     if (result.error && isTransientTimeout(result.error)) {
-      if (attempt < maxAttempts) {
-        // No trailing sleep after the final attempt: it delays the failure and buys nothing.
-        sleep(backoffFor(attempt));
+      const wait = backoffFor(attempt);
+      // Only retry if the NEXT attempt can actually finish inside the deadline: wait + a full
+      // per-attempt timeout. Otherwise sleep and probe anyway, overrun the budget, and report
+      // a failure later than promised. No trailing sleep on the final attempt either -- it
+      // delays the refusal and buys nothing.
+      if (now() - startedAt + wait + ROSTER_TIMEOUT_MS <= deadlineMs) {
+        sleep(wait);
         continue;
       }
       throw new Error(
-        `Runtime launch refused for ${agent}: roster check timed out after ${maxAttempts} `
-        + `attempts of ${ROSTER_TIMEOUT_MS}ms: ${result.error.message}`);
+        `Runtime launch refused for ${agent}: roster check timed out after ${attempt} `
+        + `attempts within ${deadlineMs}ms: ${result.error.message}`);
     }
     if (result.error) {
       throw new Error(`Runtime launch refused for ${agent}: roster check failed: ${result.error.message}`);
@@ -101,8 +117,9 @@ export function assertActiveRosterAgent(agent: string, options: AdmissionOptions
     return;
   }
 
-  // Reached only when the loop body never runs (attempts <= 0). Kept as a throw, and kept
-  // REACHABLE through the injectable `attempts`, so that it is a tested mechanism rather than a
-  // comment: any future edit that lets control escape the loop fails CLOSED, and a control says so.
+  // Reached when the deadline was already spent before the first attempt. Kept as a throw, and
+  // kept REACHABLE through the injectable clock and deadline, so it is a tested mechanism rather
+  // than a comment: any future edit that lets control escape the loop fails CLOSED, with a
+  // control that says so. It survived the first battery precisely because it was unreachable.
   throw new Error(`Runtime launch refused for ${agent}: roster check exhausted without a verdict`);
 }
