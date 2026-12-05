@@ -183,3 +183,104 @@ describe('runtime launch roster admission', () => {
     },
   );
 });
+
+describe('roster admission retries only a transient timeout', () => {
+  function spawnFailure(code: string, message = `spawnSync /usr/bin/python3 ${code}`) {
+    return { status: null, stdout: '', stderr: '', error: Object.assign(new Error(message), { code }) };
+  }
+
+  it('retries a roster check that timed out, then admits', () => {
+    const run = vi.fn()
+      .mockReturnValueOnce(spawnFailure('ETIMEDOUT'))
+      .mockReturnValueOnce(rosterResult('eli', 'active'));
+    const sleep = vi.fn();
+    expect(() => assertActiveRosterAgent('eli', { run: run as never, sleep })).not.toThrow();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(sleep).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed once every attempt times out, and names the timeout', () => {
+    const run = vi.fn(() => spawnFailure('ETIMEDOUT'));
+    const sleep = vi.fn();
+    expect(() => assertActiveRosterAgent('eli', { run: run as never, sleep }))
+      .toThrow(/roster check timed out after 3 attempts/);
+    expect(run).toHaveBeenCalledTimes(3);
+    // No trailing sleep: a wait after the final attempt delays the failure and buys nothing.
+    expect(sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it('backs off for longer between each retry', () => {
+    const run = vi.fn(() => spawnFailure('ETIMEDOUT'));
+    const delays: number[] = [];
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, sleep: (ms: number) => { delays.push(ms); },
+    })).toThrow();
+    expect(delays).toEqual([500, 1_000]);
+    expect(delays[1]).toBeGreaterThan(delays[0]);
+  });
+
+  it.each(['ENOENT', 'EACCES'])('does not retry %s, which is not transient', (code) => {
+    const run = vi.fn(() => spawnFailure(code));
+    const sleep = vi.fn();
+    expect(() => assertActiveRosterAgent('eli', { run: run as never, sleep }))
+      .toThrow('roster check failed');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  // The whole point of the admission gate. A timeout is not a roster "no", but a roster "no"
+  // must never be retried: retrying it would turn a correct refusal into three refusals and
+  // read as flakiness in the logs of a gate that is working exactly as designed.
+  it.each(['dormant', 'retired', 'unrostered'])('never retries a roster %s refusal', (status) => {
+    const run = vi.fn(() => rosterResult('sleepy', status));
+    const sleep = vi.fn();
+    expect(() => assertActiveRosterAgent('sleepy', { run: run as never, sleep }))
+      .toThrow(`roster status is ${status}`);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('never retries unreadable JSON', () => {
+    const run = vi.fn(() => ({ ...rosterResult('eli', 'active'), stdout: 'not-json' }));
+    const sleep = vi.fn();
+    expect(() => assertActiveRosterAgent('eli', { run: run as never, sleep }))
+      .toThrow('unreadable JSON');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('keeps the per-attempt timeout on every retry', () => {
+    const run = vi.fn(() => spawnFailure('ETIMEDOUT'));
+    expect(() => assertActiveRosterAgent('eli', { run: run as never, sleep: vi.fn() })).toThrow();
+    for (const call of run.mock.calls) {
+      expect(call[2]).toEqual({ encoding: 'utf8', timeout: 5_000 });
+    }
+  });
+});
+
+describe('roster admission exhaustion guard', () => {
+  function timeoutFailure() {
+    return { status: null, stdout: '', stderr: '',
+      error: Object.assign(new Error('spawnSync /usr/bin/python3 ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
+  }
+
+  // Reaches the post-loop throw. Without an injectable attempt count this line is unreachable,
+  // and an unreachable guard is decoration: a mutant turning it into `return` survives, which
+  // is exactly what happened before this control existed.
+  it('fails closed when the attempt loop never runs', () => {
+    const run = vi.fn(() => timeoutFailure());
+    expect(() => assertActiveRosterAgent('eli', { run: run as never, attempts: 0, sleep: vi.fn() }))
+      .toThrow('exhausted without a verdict');
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('never hands sleep an undefined delay, however many attempts are configured', () => {
+    const run = vi.fn(() => timeoutFailure());
+    const delays: number[] = [];
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, attempts: 5, sleep: (ms: number) => { delays.push(ms); },
+    })).toThrow(/timed out after 5 attempts/);
+    expect(delays).toEqual([500, 1_000, 2_000, 4_000]);
+    for (const ms of delays) expect(Number.isFinite(ms)).toBe(true);
+  });
+});
