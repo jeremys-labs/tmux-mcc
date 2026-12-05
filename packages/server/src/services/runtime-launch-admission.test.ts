@@ -183,3 +183,153 @@ describe('runtime launch roster admission', () => {
     },
   );
 });
+
+// A clock the test drives. Both the per-attempt spawn timeout and the backoff sleep consume
+// real wall time in production, so a fake clock that only advanced on sleep would let the
+// deadline arithmetic pass a test it fails in the field.
+function fakeClock() {
+  let t = 0;
+  return {
+    now: () => t,
+    sleep(ms: number) { t += ms; this.slept.push(ms); },
+    burnTimeout() { t += 5_000; },
+    slept: [] as number[],
+  };
+}
+
+describe('roster admission retries only a transient timeout', () => {
+  function timeoutFailure() {
+    return { status: null, stdout: '', stderr: '',
+      error: Object.assign(new Error('spawnSync /usr/bin/python3 ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
+  }
+  function spawnFailure(code: string) {
+    return { status: null, stdout: '', stderr: '',
+      error: Object.assign(new Error(`spawnSync /usr/bin/python3 ${code}`), { code }) };
+  }
+
+  it('retries a roster check that timed out, then admits', () => {
+    const clock = fakeClock();
+    const run = vi.fn()
+      .mockImplementationOnce(() => { clock.burnTimeout(); return timeoutFailure(); })
+      .mockImplementationOnce(() => rosterResult('eli', 'active'));
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, now: clock.now, sleep: (ms) => clock.sleep(ms),
+    })).not.toThrow();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(clock.slept).toEqual([500]);
+  });
+
+  // isla's must-change on PR #55. Today's transient outlasted a ~16.5s budget: eli's check
+  // timed out at ~11:46:59 and the watchdog only relaunched dana/simone successfully at ~11:48.
+  // This is the control that would have caught the too-short budget, so it asserts the real
+  // shape of today's outage rather than a round number.
+  it('keeps retrying across a 90s transient and then admits', () => {
+    const clock = fakeClock();
+    let calls = 0;
+    const run = vi.fn(() => {
+      calls += 1;
+      if (clock.now() < 90_000) { clock.burnTimeout(); return timeoutFailure(); }
+      return rosterResult('eli', 'active');
+    });
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, now: clock.now, sleep: (ms) => clock.sleep(ms),
+    })).not.toThrow();
+    expect(calls).toBeGreaterThan(3);
+    expect(clock.now()).toBeGreaterThanOrEqual(90_000);
+    expect(clock.now()).toBeLessThanOrEqual(120_000);
+  });
+
+  it('fails closed once the deadline is spent, and names the deadline', () => {
+    const clock = fakeClock();
+    const run = vi.fn(() => { clock.burnTimeout(); return timeoutFailure(); });
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, now: clock.now, sleep: (ms) => clock.sleep(ms),
+    })).toThrow(/roster check timed out after \d+ attempts within 120000ms/);
+    // Never overruns the budget it promised.
+    expect(clock.now()).toBeLessThanOrEqual(120_000);
+  });
+
+  it('backs off for longer each time, capped so one wait cannot eat the budget', () => {
+    const clock = fakeClock();
+    const run = vi.fn(() => { clock.burnTimeout(); return timeoutFailure(); });
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, now: clock.now, sleep: (ms) => clock.sleep(ms),
+    })).toThrow();
+    expect(clock.slept.slice(0, 5)).toEqual([500, 1_000, 2_000, 4_000, 8_000]);
+    expect(Math.max(...clock.slept)).toBe(10_000);
+    for (let i = 1; i < clock.slept.length; i += 1) {
+      expect(clock.slept[i]).toBeGreaterThanOrEqual(clock.slept[i - 1]);
+    }
+  });
+
+  it.each(['ENOENT', 'EACCES'])('does not retry %s, which is not transient', (code) => {
+    const clock = fakeClock();
+    const run = vi.fn(() => spawnFailure(code));
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, now: clock.now, sleep: (ms) => clock.sleep(ms),
+    })).toThrow('roster check failed');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(clock.slept).toEqual([]);
+  });
+
+  // The whole point of the admission gate. A timeout is not a roster "no", but a roster "no"
+  // must never be retried: retrying it would turn a correct refusal into a two-minute stall
+  // and read as flakiness in the logs of a gate working exactly as designed.
+  it.each(['dormant', 'retired', 'unrostered'])('never retries a roster %s refusal', (status) => {
+    const clock = fakeClock();
+    const run = vi.fn(() => rosterResult('sleepy', status));
+    expect(() => assertActiveRosterAgent('sleepy', {
+      run: run as never, now: clock.now, sleep: (ms) => clock.sleep(ms),
+    })).toThrow(`roster status is ${status}`);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(clock.slept).toEqual([]);
+  });
+
+  it('never retries unreadable JSON', () => {
+    const clock = fakeClock();
+    const run = vi.fn(() => ({ ...rosterResult('eli', 'active'), stdout: 'not-json' }));
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, now: clock.now, sleep: (ms) => clock.sleep(ms),
+    })).toThrow('unreadable JSON');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(clock.slept).toEqual([]);
+  });
+
+  it('keeps the per-attempt timeout on every retry', () => {
+    const clock = fakeClock();
+    const run = vi.fn(() => { clock.burnTimeout(); return timeoutFailure(); });
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, now: clock.now, sleep: (ms) => clock.sleep(ms),
+    })).toThrow();
+    for (const call of run.mock.calls) {
+      expect(call[2]).toEqual({ encoding: 'utf8', timeout: 5_000 });
+    }
+  });
+});
+
+describe('roster admission exhaustion guard', () => {
+  // Reaches the post-loop throw. Without an injectable clock and deadline this line is
+  // unreachable, and an unreachable fail-closed guard is decoration: a mutant turning it into
+  // `return` SURVIVED the first battery, which is how this control came to exist.
+  it('fails closed when the deadline is spent before the first attempt', () => {
+    const run = vi.fn();
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, deadlineMs: 0, now: () => 0, sleep: vi.fn(),
+    })).toThrow('exhausted without a verdict');
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('never hands sleep an undefined delay, however long the deadline', () => {
+    const clock = fakeClock();
+    const run = vi.fn(() => { clock.burnTimeout(); return timeoutFailure2(); });
+    function timeoutFailure2() {
+      return { status: null, stdout: '', stderr: '',
+        error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
+    }
+    expect(() => assertActiveRosterAgent('eli', {
+      run: run as never, deadlineMs: 300_000, now: clock.now, sleep: (ms) => clock.sleep(ms),
+    })).toThrow();
+    expect(clock.slept.length).toBeGreaterThan(5);
+    for (const ms of clock.slept) expect(Number.isFinite(ms)).toBe(true);
+  });
+});
