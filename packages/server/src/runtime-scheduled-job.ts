@@ -105,6 +105,7 @@ export function runScheduledRuntimeJob(
     runtime,
     prompt,
     model: parsed.model,
+    effort: parsed.effort,
     appendSystemPrompt,
     discordStateDir: parsed.discordStateDir,
     scheduledJobId: parsed.scheduledJobId ?? process.env.SCHEDULED_JOB_ID,

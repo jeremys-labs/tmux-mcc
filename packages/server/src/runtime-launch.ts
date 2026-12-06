@@ -10,6 +10,7 @@ type ParsedArgs = {
   runtime: string;
   agentDir: string;
   model: string;
+  effort: string;
   dryRun: boolean;
 };
 
@@ -19,6 +20,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     runtime: process.env.LAUNCH_RUNTIME ?? 'claude',
     agentDir: process.cwd(),
     model: '',
+    effort: '',
     dryRun: false,
   };
   const args = [...argv];
@@ -42,6 +44,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
     if (current === '--model') {
       parsed.model = args.shift() ?? '';
+      continue;
+    }
+    if (current === '--effort') {
+      parsed.effort = args.shift() ?? '';
       continue;
     }
     if (current === '--dry-run') {
@@ -90,6 +96,7 @@ export function runRuntimeLaunch(
     agentDir: parsed.agentDir,
     runtime,
     model: parsed.model || undefined,
+    effort: parsed.effort || undefined,
   });
 
   if (parsed.dryRun) {

@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { projectRuntimeMcpServers } from './runtime-mcp-projection.js';
-import { parseSupportedRuntime, type SupportedRuntime } from './runtime-launch-plan.js';
+import { parseSupportedEffort, parseSupportedRuntime, type SupportedRuntime } from './runtime-launch-plan.js';
 
 export type ScheduledRuntimeJobInput = {
   agent: string;
@@ -9,6 +9,7 @@ export type ScheduledRuntimeJobInput = {
   runtime: SupportedRuntime;
   prompt: string;
   model?: string;
+  effort?: string;
   appendSystemPrompt?: string;
   discordStateDir?: string;
   scheduledJobId?: string;
@@ -68,7 +69,9 @@ export function buildScheduledRuntimeJobPlan(input: ScheduledRuntimeJobInput): S
   }
 
   if (input.runtime === 'codex') {
+    const effort = input.effort ? parseSupportedEffort(input.effort) : undefined;
     const modelArgs = input.model ? ['-m', input.model] : [];
+    const effortArgs = effort ? ['-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : [];
     const prompt = input.appendSystemPrompt
       ? `${input.appendSystemPrompt}\n\n${input.prompt}`
       : input.prompt;
@@ -78,7 +81,7 @@ export function buildScheduledRuntimeJobPlan(input: ScheduledRuntimeJobInput): S
     const configArgs = input.ignoreUserConfig ? ['--ignore-user-config'] : [];
     return {
       command: input.codexBin ?? DEFAULT_CODEX_BIN,
-      args: ['-a', 'never', ...modelArgs, '-C', input.agentDir, 'exec', '--skip-git-repo-check', ...configArgs, ...sandboxArgs, prompt],
+      args: ['-a', 'never', ...modelArgs, ...effortArgs, '-C', input.agentDir, 'exec', '--skip-git-repo-check', ...configArgs, ...sandboxArgs, prompt],
       cwd: input.agentDir,
       env,
     };
@@ -98,6 +101,8 @@ export function buildScheduledRuntimeJobPlan(input: ScheduledRuntimeJobInput): S
     ? ['--disallowedTools', DISCORD_FALLBACK_DENY_TOOLS.join(',')]
     : [];
   const modelArgs = input.model ? ['--model', input.model] : [];
+  const effort = input.effort ? parseSupportedEffort(input.effort) : undefined;
+  const effortArgs = effort ? ['--effort', effort] : [];
 
   return {
     command: input.claudeBin ?? DEFAULT_CLAUDE_BIN,
@@ -109,6 +114,7 @@ export function buildScheduledRuntimeJobPlan(input: ScheduledRuntimeJobInput): S
       ...appendArgs,
       ...discordDenyArgs,
       ...modelArgs,
+      ...effortArgs,
       '--',
       input.prompt,
     ],

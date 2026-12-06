@@ -2,6 +2,7 @@ import path from 'path';
 import { describe, expect, it } from 'vitest';
 import {
   buildRuntimeLaunchPlan,
+  parseSupportedEffort,
   parseSupportedRuntime,
 } from './runtime-launch-plan.js';
 
@@ -148,6 +149,28 @@ describe('runtime launch plan', () => {
 
     expect(plan.args).not.toContain('--model');
     expect(plan.args).not.toContain('undefined');
+  });
+
+  it.each(['low', 'medium', 'high'] as const)(
+    'forwards %s effort into both interactive runtime launch plans',
+    (effort) => {
+      const claude = buildRuntimeLaunchPlan({
+        agent: 'eli', agentDir, runtime: 'claude', mccRoot, homeDir: '/Users/jeremy', effort,
+      });
+      const codex = buildRuntimeLaunchPlan({
+        agent: 'eli', agentDir, runtime: 'codex', mccRoot, homeDir: '/Users/jeremy', effort,
+      });
+
+      expect(claude.args.slice(claude.args.indexOf('--effort'), claude.args.indexOf('--effort') + 2))
+        .toEqual(['--effort', effort]);
+      expect(codex.args).toContain(`model_reasoning_effort=${JSON.stringify(effort)}`);
+      expect(codex.args.indexOf(`model_reasoning_effort=${JSON.stringify(effort)}`))
+        .toBeGreaterThan(codex.args.lastIndexOf('--'));
+    },
+  );
+
+  it('rejects an effort value neither runtime supports', () => {
+    expect(() => parseSupportedEffort('maximum')).toThrow('Unsupported effort: maximum');
   });
 
   it('lets the harness env stage the memory-service mode (shadow-first cutover)', () => {
