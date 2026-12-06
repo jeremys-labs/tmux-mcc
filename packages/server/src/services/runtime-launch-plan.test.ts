@@ -1,5 +1,6 @@
 import path from 'path';
 import { describe, expect, it } from 'vitest';
+import { parseArgs as parseRuntimeLaunchArgs } from '../runtime-launch.js';
 import {
   buildRuntimeLaunchPlan,
   parseSupportedEffort,
@@ -151,7 +152,7 @@ describe('runtime launch plan', () => {
     expect(plan.args).not.toContain('undefined');
   });
 
-  it.each(['low', 'medium', 'high'] as const)(
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
     'forwards %s effort into both interactive runtime launch plans',
     (effort) => {
       const claude = buildRuntimeLaunchPlan({
@@ -171,6 +172,11 @@ describe('runtime launch plan', () => {
 
   it('rejects an effort value neither runtime supports', () => {
     expect(() => parseSupportedEffort('maximum')).toThrow('Unsupported effort: maximum');
+  });
+
+  it('rejects --effort without a value instead of silently treating it as unset', () => {
+    expect(() => parseRuntimeLaunchArgs(['--agent', 'eli', '--effort']))
+      .toThrow('Missing required value for --effort');
   });
 
   it('lets the harness env stage the memory-service mode (shadow-first cutover)', () => {

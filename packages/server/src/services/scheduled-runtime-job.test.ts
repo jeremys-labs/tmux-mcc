@@ -4,6 +4,7 @@ import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
+import { parseArgs as parseScheduledRuntimeArgs } from '../runtime-scheduled-job.js';
 import {
   buildScheduledRuntimeJobPlan,
   readAgentRuntime,
@@ -84,7 +85,7 @@ describe('scheduled runtime jobs', () => {
     expect(plan.args).toContain('--dangerously-bypass-approvals-and-sandbox');
   });
 
-  it.each(['low', 'medium', 'high'] as const)(
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
     'forwards %s effort into both scheduled runtime launch plans',
     (effort) => {
       const f = fixture();
@@ -102,6 +103,11 @@ describe('scheduled runtime jobs', () => {
         .toBeLessThan(codex.args.indexOf('exec'));
     },
   );
+
+  it('rejects --effort without a value instead of silently treating it as unset', () => {
+    expect(() => parseScheduledRuntimeArgs(['--agent', 'isla', '--prompt-file', '/tmp/prompt', '--effort']))
+      .toThrow('Missing required value for --effort');
+  });
 
   it('can isolate a Codex worker from user configuration and hooks', () => {
     const f = fixture();

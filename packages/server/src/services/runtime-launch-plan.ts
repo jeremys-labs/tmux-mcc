@@ -3,7 +3,7 @@ import path from 'path';
 
 export const SUPPORTED_RUNTIMES = ['claude', 'codex'] as const;
 export type SupportedRuntime = (typeof SUPPORTED_RUNTIMES)[number];
-export const SUPPORTED_EFFORTS = ['low', 'medium', 'high'] as const;
+export const SUPPORTED_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type SupportedEffort = (typeof SUPPORTED_EFFORTS)[number];
 
 export type RuntimeLaunchPlanInput = {
@@ -51,7 +51,7 @@ export function parseSupportedRuntime(value: string): SupportedRuntime {
 }
 
 export function parseSupportedEffort(value: string): SupportedEffort {
-  if (value === 'low' || value === 'medium' || value === 'high') return value;
+  if (SUPPORTED_EFFORTS.includes(value as SupportedEffort)) return value as SupportedEffort;
   throw new Error(`Unsupported effort: ${value}`);
 }
 

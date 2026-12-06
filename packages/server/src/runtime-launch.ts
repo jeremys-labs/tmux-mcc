@@ -47,7 +47,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
       continue;
     }
     if (current === '--effort') {
-      parsed.effort = args.shift() ?? '';
+      const effort = args.shift();
+      if (!effort) throw new Error('Missing required value for --effort');
+      parsed.effort = effort;
       continue;
     }
     if (current === '--dry-run') {
