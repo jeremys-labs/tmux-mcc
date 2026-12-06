@@ -44,7 +44,11 @@ export function parseArgs(argv: string[]): ParsedArgs {
     else if (current === '--executor') parsed.executor = args.shift() ?? '';
     else if (current === '--runtime') parsed.runtime = args.shift() ?? '';
     else if (current === '--model') parsed.model = args.shift() ?? '';
-    else if (current === '--effort') parsed.effort = args.shift() ?? '';
+    else if (current === '--effort') {
+      const effort = args.shift();
+      if (!effort) throw new Error('Missing required value for --effort');
+      parsed.effort = effort;
+    }
     else if (current === '--prompt-file') parsed.promptFile = args.shift() ?? '';
     else if (current === '--append-system-prompt-file') parsed.appendSystemPromptFile = args.shift() ?? '';
     else if (current === '--discord-state-dir') parsed.discordStateDir = args.shift() ?? '';
@@ -105,6 +109,7 @@ export function runScheduledRuntimeJob(
     runtime,
     prompt,
     model: parsed.model,
+    effort: parsed.effort,
     appendSystemPrompt,
     discordStateDir: parsed.discordStateDir,
     scheduledJobId: parsed.scheduledJobId ?? process.env.SCHEDULED_JOB_ID,

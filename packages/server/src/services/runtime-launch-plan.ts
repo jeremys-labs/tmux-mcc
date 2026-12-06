@@ -3,6 +3,8 @@ import path from 'path';
 
 export const SUPPORTED_RUNTIMES = ['claude', 'codex'] as const;
 export type SupportedRuntime = (typeof SUPPORTED_RUNTIMES)[number];
+export const SUPPORTED_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type SupportedEffort = (typeof SUPPORTED_EFFORTS)[number];
 
 export type RuntimeLaunchPlanInput = {
   agent: string;
@@ -11,6 +13,7 @@ export type RuntimeLaunchPlanInput = {
   mccRoot?: string;
   homeDir?: string;
   model?: string;
+  effort?: string;
   env?: NodeJS.ProcessEnv;
 };
 
@@ -47,10 +50,16 @@ export function parseSupportedRuntime(value: string): SupportedRuntime {
   throw new Error(`Unsupported runtime: ${value}`);
 }
 
+export function parseSupportedEffort(value: string): SupportedEffort {
+  if (SUPPORTED_EFFORTS.includes(value as SupportedEffort)) return value as SupportedEffort;
+  throw new Error(`Unsupported effort: ${value}`);
+}
+
 export function buildRuntimeLaunchPlan(input: RuntimeLaunchPlanInput): RuntimeLaunchPlan {
   const mccRoot = input.mccRoot ?? path.resolve(import.meta.dirname, '../../../..');
   const homeDir = input.homeDir ?? os.homedir();
   const serviceMemoryEnv = resolveServiceMemoryEnv(input.env ?? process.env);
+  const effort = input.effort ? parseSupportedEffort(input.effort) : undefined;
   const baseArgs = [
     'run',
     input.runtime === 'claude' ? 'run:claude-wrapper' : 'run:codex-wrapper',
@@ -67,6 +76,7 @@ export function buildRuntimeLaunchPlan(input: RuntimeLaunchPlanInput): RuntimeLa
   if (input.runtime === 'claude') {
     const claudeArgs = ['--dangerously-skip-permissions'];
     if (input.model) claudeArgs.push('--model', input.model);
+    if (effort) claudeArgs.push('--effort', effort);
     return {
       agent: input.agent,
       runtime: input.runtime,
@@ -96,6 +106,7 @@ export function buildRuntimeLaunchPlan(input: RuntimeLaunchPlanInput): RuntimeLa
     `mcp_servers.open-brain.command=${JSON.stringify(openBrainWrapper)}`,
   ];
   if (input.model) codexArgs.push('--model', input.model);
+  if (effort) codexArgs.push('-c', `model_reasoning_effort=${JSON.stringify(effort)}`);
   return {
     agent: input.agent,
     runtime: input.runtime,
