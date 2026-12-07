@@ -508,6 +508,14 @@ function loadSchedulerJobs(schedulerRoot: string): SchedulerJob[] {
 // a time the new cron does not share. Daily 09:00 missed, moved to 09:05 at noon: today's
 // 09:05 was not required by the 09:00 cron in force at it, so it is excused, and the 09:00
 // miss is never asked about. It costs one cycle -- the next occurrence is checked normally.
+// TWO MORE CASES FAIL TOWARD SILENCE, both outside the CAS writer's view (isla, PR #57):
+// (1) a raw, non-CAS cron edit made after the occurrence but before the next CAS write is
+//     captured by that write's image as if it had been in force at the occurrence; if the
+//     raw-edited cron does not match it, a real miss is excused. (A raw edit with NO later
+//     CAS write leaves the live cron in force, which required the occurrence: that one flags.)
+// (2) before-image retention is unknown. If images are pruned, the oldest SURVIVING image
+//     after the occurrence may postdate an edit that can no longer be seen, with the same
+//     effect as (1).
 const CAS_BEFORE_IMAGE = /^jobs\.json\.(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\.[0-9a-f]+\.before$/;
 // Before-images are write-once, so a parse is cached by path for the process lifetime.
 const beforeImageCrons = new Map<string, Map<string, string> | null>();
