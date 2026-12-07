@@ -1143,6 +1143,22 @@ describe('staleRecurring measures MISSED OCCURRENCES, not an estimated period (d
         img('2026-09-10T12-00-00-000Z', '0 9 20 * *'),
       ]).then((r) => { expect(ids(r)).toContain('edited-job'); }));
 
+    // Codex, PR #57: an occurrence the previous cron ALSO required is a real miss, never excused.
+    it('previous cron also required the occurrence (daily -> monthly on the 2nd): still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-09-10T12-00-00-000Z', '0 9 * * *')]).then((r) => {
+        expect(ids(r)).toContain('edited-job');
+      }));
+
+    it('an equivalent rewrite of the cron is not an excuse: still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-09-10T12-00-00-000Z', '0 9 2 1-12 *')]).then((r) => {
+        expect(ids(r)).toContain('edited-job');
+      }));
+
+    it('an unparseable previous cron counts as having required it: still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-09-10T12-00-00-000Z', 'not a cron')]).then((r) => {
+        expect(ids(r)).toContain('edited-job');
+      }));
+
     // The live incident, verbatim shape: hank's fd77a3c1, created 07-05, re-anchored 19:36:46Z
     // on 12-07 from `10 9 12 9 *`; the monitor pass at 19:41:18Z flagged the 12-06 occurrence.
     const caulk = {

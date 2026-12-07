@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { lastOccurrenceBefore } from './cron-occurrence.js';
+import { cronMatches, lastOccurrenceBefore, parseCron } from './cron-occurrence.js';
 import { execFileSync } from 'child_process';
 import Database from 'better-sqlite3';
 import { resolveOpenBrainRuntimeConfig } from './open-brain-runtime.js';
@@ -499,6 +499,10 @@ function loadSchedulerJobs(schedulerRoot: string): SchedulerJob[] {
 // whose new-cron occurrence also precedes the edit. Daily 09:00 missed, cron moved to 09:05
 // at noon: today's 09:05 is earlier than the edit, so the miss is suppressed. It costs one
 // cycle -- the next occurrence is checked normally -- and is accepted for that reason.
+// An occurrence the PREVIOUS cron also required is never excused (Codex, PR #57): an edit
+// that keeps the date -- an equivalent rewrite, daily -> weekdays on a weekday, an annual
+// job re-timed but not re-dated -- would otherwise hide a real miss, for an annual job until
+// the following year. Only the most recent edit's previous cron is consulted.
 const CAS_BEFORE_IMAGE = /^jobs\.json\.(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\.[0-9a-f]+\.before$/;
 // Before-images are write-once, so a parse is cached by path for the process lifetime.
 const beforeImageCrons = new Map<string, Map<string, string> | null>();
@@ -521,7 +525,16 @@ function beforeImageCronsFor(file: string): Map<string, string> | null {
   return crons;
 }
 
-export function lastCronEditMs(schedulerRoot: string, jobId: string, liveCron: string): number | null {
+// An unparseable previous cron counts as having required the occurrence: when in doubt, flag.
+function previousCronRequired(previousCron: string, due: Date): boolean {
+  try {
+    return cronMatches(parseCron(previousCron), due);
+  } catch {
+    return true;
+  }
+}
+
+export function lastCronEdit(schedulerRoot: string, jobId: string, liveCron: string): { ms: number; previousCron: string } | null {
   const dir = path.join(schedulerRoot, 'cas-before-images');
   let names: string[];
   try {
@@ -542,7 +555,7 @@ export function lastCronEditMs(schedulerRoot: string, jobId: string, liveCron: s
     if (cron === undefined) return null;
     if (cron !== liveCron) {
       const ms = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
-      return Number.isFinite(ms) ? ms : null;
+      return Number.isFinite(ms) ? { ms, previousCron: cron } : null;
     }
   }
   return null;
@@ -965,10 +978,11 @@ function buildSchedulerHealth(schedulerRoot: string, now: Date, openPrDigestStat
         });
         return [];
       }
-      // Not stale: the occurrence predates the last edit of this job's cron (dc-20261207-001).
-      // Looked up only here, on the about-to-flag path, so a normal pass reads no images.
-      const cronEditedMs = lastCronEditMs(schedulerRoot, job.id ?? '', job.cron ?? '');
-      if (cronEditedMs !== null && due.getTime() < cronEditedMs) return [];
+      // Not stale: the occurrence predates the last edit of this job's cron AND the cron in
+      // force before that edit did not require it (dc-20261207-001). Looked up only here, on
+      // the about-to-flag path, so a normal pass reads no images.
+      const edit = lastCronEdit(schedulerRoot, job.id ?? '', job.cron ?? '');
+      if (edit && due.getTime() < edit.ms && !previousCronRequired(edit.previousCron, due)) return [];
       // `created` absent but a completion artifact exists: the artifact PROVES the job
       // existed when it ran, so a phantom pre-creation occurrence is ruled out by evidence
       // rather than by a field. This is why absent-`created` is not blanket-`unknown`:
