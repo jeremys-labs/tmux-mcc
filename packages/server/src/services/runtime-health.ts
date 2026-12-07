@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { lastOccurrenceBefore } from './cron-occurrence.js';
+import { cronMatches, lastOccurrenceBefore, parseCron } from './cron-occurrence.js';
 import { execFileSync } from 'child_process';
 import Database from 'better-sqlite3';
 import { resolveOpenBrainRuntimeConfig } from './open-brain-runtime.js';
@@ -484,6 +484,95 @@ function loadSchedulerJobs(schedulerRoot: string): SchedulerJob[] {
   return parsed?.jobs ?? [];
 }
 
+// dc-20261207-001. When a job's cron is edited, `lastOccurrenceBefore` evaluates the NEW
+// cron and can return an occurrence from before the edit existed, which the job could never
+// have run: hank re-anchored fd77a3c1 from `10 9 12 9 *` to `10 9 6 12 *` at 19:36Z on
+// 2026-12-07 and the next pass flagged the 12-06 occurrence, and would have for a year.
+//
+// The question is "which cron was IN FORCE at the occurrence, and did it require it?". The
+// scheduler record carries no history, so it comes from the CAS writer's before-images: each
+// is jobs.json as it stood just before a write. The OLDEST image stamped after the occurrence
+// shows the state just before the first write after it -- the state in force at it. No such
+// image means no write since, so the live cron was in force and required it.
+//
+// Asking about the occurrence's own time, not the latest edit, is what closes both Codex
+// findings on PR #57: an edit that KEEPS the occurrence (an equivalent rewrite, daily ->
+// weekdays on a weekday, an annual job re-timed but not re-dated), and a cron changed and
+// then REVERTED after a miss. Either one, judged by the latest edit alone, would hide a real
+// miss -- for an annual job until the following year.
+//
+// Every failure (no dir, pruned images, the deciding image unreadable or without the job, an
+// edit that bypassed the CAS writer, an unparseable cron) returns "required", which leaves
+// today's warning in place: lookup failures fail toward noise, never toward silence.
+// ONE CASE DOES FAIL TOWARD SILENCE (isla, PR #57 review): a real miss under the old cron at
+// a time the new cron does not share. Daily 09:00 missed, moved to 09:05 at noon: today's
+// 09:05 was not required by the 09:00 cron in force at it, so it is excused, and the 09:00
+// miss is never asked about. It costs one cycle -- the next occurrence is checked normally.
+// TWO MORE CASES FAIL TOWARD SILENCE, both outside the CAS writer's view (isla, PR #57):
+// (1) a raw, non-CAS cron edit made after the occurrence but before the next CAS write is
+//     captured by that write's image as if it had been in force at the occurrence; if the
+//     raw-edited cron does not match it, a real miss is excused. (A raw edit with NO later
+//     CAS write leaves the live cron in force, which required the occurrence: that one flags.)
+// (2) before-image retention is unknown. If images are pruned, the oldest SURVIVING image
+//     after the occurrence may postdate an edit that can no longer be seen, with the same
+//     effect as (1).
+const CAS_BEFORE_IMAGE = /^jobs\.json\.(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\.[0-9a-f]+\.before$/;
+// Before-images are write-once, so a parse is cached by path for the process lifetime.
+const beforeImageCrons = new Map<string, Map<string, string> | null>();
+
+function beforeImageCronsFor(file: string): Map<string, string> | null {
+  if (beforeImageCrons.has(file)) return beforeImageCrons.get(file)!;
+  let crons: Map<string, string> | null = null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { jobs?: Array<{ id?: unknown; cron?: unknown }> };
+    if (Array.isArray(parsed.jobs)) {
+      crons = new Map();
+      for (const j of parsed.jobs) {
+        if (typeof j?.id === 'string' && typeof j.cron === 'string') crons.set(j.id, j.cron);
+      }
+    }
+  } catch {
+    crons = null;
+  }
+  beforeImageCrons.set(file, crons);
+  return crons;
+}
+
+/**
+ * The cron in force for `jobId` at `at`, per the before-images; `liveCron` when no write
+ * has happened since; null when the deciding image cannot answer (treat as required).
+ */
+export function cronInForceAt(schedulerRoot: string, jobId: string, liveCron: string, at: Date): string | null {
+  let names: string[];
+  try {
+    names = fs.readdirSync(path.join(schedulerRoot, 'cas-before-images'));
+  } catch {
+    return null;
+  }
+  let oldest: string | undefined;
+  for (const name of names) {
+    const m = CAS_BEFORE_IMAGE.exec(name);
+    if (!m) continue;
+    const ms = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+    if (!Number.isFinite(ms) || ms <= at.getTime()) continue;
+    if (oldest === undefined || name < oldest) oldest = name;
+  }
+  if (oldest === undefined) return liveCron;
+  const crons = beforeImageCronsFor(path.join(schedulerRoot, 'cas-before-images', oldest));
+  return crons?.get(jobId) ?? null;
+}
+
+// Was `due` required by the cron in force at it? Unknown or unparseable counts as required.
+function occurrenceWasRequired(schedulerRoot: string, jobId: string, liveCron: string, due: Date): boolean {
+  const cron = cronInForceAt(schedulerRoot, jobId, liveCron, due);
+  if (cron === null) return true;
+  try {
+    return cronMatches(parseCron(cron), due);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Newest COMPLETION evidence for a job, or undefined.
  *
@@ -901,6 +990,10 @@ function buildSchedulerHealth(schedulerRoot: string, now: Date, openPrDigestStat
         });
         return [];
       }
+      // Not stale: the cron in force at the occurrence did not require it -- it was edited in
+      // afterwards (dc-20261207-001). Looked up only here, on the about-to-flag path, so a
+      // normal pass reads no images.
+      if (!occurrenceWasRequired(schedulerRoot, job.id ?? '', job.cron ?? '', due)) return [];
       // `created` absent but a completion artifact exists: the artifact PROVES the job
       // existed when it ran, so a phantom pre-creation occurrence is ruled out by evidence
       // rather than by a field. This is why absent-`created` is not blanket-`unknown`:

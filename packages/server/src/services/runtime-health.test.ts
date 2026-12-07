@@ -977,10 +977,17 @@ describe('staleRecurring measures MISSED OCCURRENCES, not an estimated period (d
     // into it, so the default has to be the readable-but-empty case. `null` writes a
     // deliberately unreadable ledger for the `unknown` test.
     firedKeys?: Array<{ key: string; firedAt: string }> | null,
+    // dc-20261207-001: CAS before-images, `body` written verbatim (a string) or as JSON.
+    beforeImages?: Array<{ name: string; body: unknown }>,
   ) {
     const root = tempDir();
     const schedulerRoot = path.join(root, 'scheduler');
     const logsDir = path.join(schedulerRoot, 'logs');
+    for (const img of beforeImages ?? []) {
+      const f = path.join(schedulerRoot, 'cas-before-images', img.name);
+      fs.mkdirSync(path.dirname(f), { recursive: true });
+      fs.writeFileSync(f, typeof img.body === 'string' ? img.body : JSON.stringify(img.body));
+    }
     writeJson(path.join(schedulerRoot, 'job-types.json'), { validTypes: ['once', 'recurring'] });
     writeJson(path.join(schedulerRoot, 'jobs.json'), { jobs });
     if (firedKeys === null) {
@@ -1070,6 +1077,118 @@ describe('staleRecurring measures MISSED OCCURRENCES, not an estimated period (d
     return scheduler([born], [], NOW).then((r) => {
       expect(r.scheduler.staleRecurringJobs.map((j) => j.id)).toContain('born-early');
     });
+  });
+
+  describe('an occurrence that predates the last edit of the job\'s cron is not missed (dc-20261207-001)', () => {
+    // Monthly on the 2nd: NOW (09-24) makes 09-02 09:00 local the occurrence under test.
+    const edited = { ...daily, id: 'edited-job', cron: '0 9 2 * *' };
+    const img = (stamp: string, cron: string) => ({
+      name: `jobs.json.${stamp}.abcdef012345.before`,
+      body: { jobs: [{ ...edited, cron }] },
+    });
+    const ids = (r: Awaited<ReturnType<typeof scheduler>>) => r.scheduler.staleRecurringJobs.map((j) => j.id);
+
+    it('edit AFTER the occurrence: not flagged, and not parked in unknown', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-09-10T12-00-00-000Z', '0 9 20 * *')]).then((r) => {
+        expect(ids(r)).not.toContain('edited-job');
+        expect(r.scheduler.unevaluableScheduleJobs.map((j) => j.id)).not.toContain('edited-job');
+      }));
+
+    it('edit BEFORE the occurrence: still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-09-01T12-00-00-000Z', '0 9 20 * *')]).then((r) => {
+        expect(ids(r)).toContain('edited-job');
+      }));
+
+    it('no before-images at all: still flagged', () =>
+      scheduler([edited], [], NOW).then((r) => { expect(ids(r)).toContain('edited-job'); }));
+
+    it('images that only ever show the live cron are not an edit: still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-09-10T12-00-00-000Z', '0 9 2 * *')]).then((r) => {
+        expect(ids(r)).toContain('edited-job');
+      }));
+
+    it('newer images with the live cron are walked past to the one holding the old cron', () =>
+      scheduler([edited], [], NOW, undefined, [
+        img('2026-09-20T12-00-00-000Z', '0 9 2 * *'),
+        img('2026-09-10T12-00-00-000Z', '0 9 20 * *'),
+      ]).then((r) => { expect(ids(r)).not.toContain('edited-job'); }));
+
+    it('the newest old-cron image is the edit, not an older one before the occurrence', () =>
+      scheduler([edited], [], NOW, undefined, [
+        img('2026-09-10T12-00-00-000Z', '0 9 20 * *'),
+        img('2026-08-01T12-00-00-000Z', '0 9 15 * *'),
+      ]).then((r) => { expect(ids(r)).not.toContain('edited-job'); }));
+
+    it('an unreadable image is skipped, never read as an edit', () =>
+      scheduler([edited], [], NOW, undefined, [
+        { name: 'jobs.json.2026-09-10T12-00-00-000Z.abcdef012345.before', body: '{not json' },
+      ]).then((r) => { expect(ids(r)).toContain('edited-job'); }));
+
+    it('an unreadable image does not hide an older readable edit', () =>
+      scheduler([edited], [], NOW, undefined, [
+        { name: 'jobs.json.2026-09-12T12-00-00-000Z.abcdef012345.before', body: '{not json' },
+        img('2026-09-10T12-00-00-000Z', '0 9 20 * *'),
+      ]).then((r) => { expect(ids(r)).not.toContain('edited-job'); }));
+
+    it('an image without the job ends the search: still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [
+        { name: 'jobs.json.2026-09-10T12-00-00-000Z.abcdef012345.before', body: { jobs: [] } },
+      ]).then((r) => { expect(ids(r)).toContain('edited-job'); }));
+
+    it('the deciding image lacking the job is unknown, so still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [
+        { name: 'jobs.json.2026-09-10T12-00-00-000Z.abcdef012345.before', body: { jobs: [] } },
+        img('2026-09-12T12-00-00-000Z', '0 9 20 * *'),
+      ]).then((r) => { expect(ids(r)).toContain('edited-job'); }));
+
+    it('an image from BEFORE the occurrence does not decide it: still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-08-01T12-00-00-000Z', '0 9 20 * *')]).then((r) => {
+        expect(ids(r)).toContain('edited-job');
+      }));
+
+    // Codex, PR #57 second finding: changed AFTER the miss and then REVERTED. The latest edit's
+    // previous cron says "not required"; the history says it was.
+    it('a cron changed and reverted after a miss: the cron in force at the miss decides, still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [
+        img('2026-09-10T12-00-00-000Z', '0 9 2 * *'),
+        img('2026-09-12T12-00-00-000Z', '0 9 20 * *'),
+      ]).then((r) => { expect(ids(r)).toContain('edited-job'); }));
+
+    // Codex, PR #57 first finding: an occurrence the cron in force ALSO required is a real miss.
+    it('cron in force also required the occurrence (daily -> monthly on the 2nd): still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-09-10T12-00-00-000Z', '0 9 * * *')]).then((r) => {
+        expect(ids(r)).toContain('edited-job');
+      }));
+
+    it('an equivalent rewrite of the cron is not an excuse: still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-09-10T12-00-00-000Z', '0 9 2 1-12 *')]).then((r) => {
+        expect(ids(r)).toContain('edited-job');
+      }));
+
+    it('an unparseable cron in force counts as having required it: still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-09-10T12-00-00-000Z', 'not a cron')]).then((r) => {
+        expect(ids(r)).toContain('edited-job');
+      }));
+
+    // The live incident, verbatim shape: hank's fd77a3c1, created 07-05, re-anchored 19:36:46Z
+    // on 12-07 from `10 9 12 9 *`; the monitor pass at 19:41:18Z flagged the 12-06 occurrence.
+    const caulk = {
+      id: 'fd77a3c1-ff6e-45c3-80a7-e30cffea8f23', label: 'Annual caulk check - tubs/showers/sinks',
+      agent: 'hank', type: 'recurring', cron: '10 9 6 12 *', created: '2026-07-05T14:11:32.758503+00:00',
+    };
+    const PASS = new Date('2026-12-07T19:41:18.508Z');
+    const caulkImg = {
+      name: 'jobs.json.2026-12-07T19-36-46-430Z.1ae73078a80f.before',
+      body: { jobs: [{ ...caulk, cron: '10 9 12 9 *' }] },
+    };
+    it('fd77a3c1 as it happened: not flagged with its before-image', () =>
+      scheduler([caulk], [], PASS, undefined, [caulkImg]).then((r) => { expect(ids(r)).not.toContain(caulk.id); }));
+    it('the stamp is UTC: an edit at 12:00Z on 12-06 precedes the 14:10Z occurrence, so it is flagged', () =>
+      // Read as local time 12:00 would land after 14:10Z and wrongly suppress.
+      scheduler([caulk], [], PASS, undefined, [{ ...caulkImg, name: 'jobs.json.2026-12-06T12-00-00-000Z.1ae73078a80f.before' }])
+        .then((r) => { expect(ids(r)).toContain(caulk.id); }));
+    it('fd77a3c1 without its before-image: flagged, as it was (paired control)', () =>
+      scheduler([caulk], [], PASS).then((r) => { expect(ids(r)).toContain(caulk.id); }));
   });
 
   it('absent `created` with completion evidence is still evaluated, not parked as unknown', () => {
