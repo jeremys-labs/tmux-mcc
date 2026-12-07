@@ -504,6 +504,66 @@ function loadSchedulerJobs(schedulerRoot: string): SchedulerJob[] {
  * Legacy `.log` stays readable through the migration but cannot outrank current evidence:
  * newest accepted artifact wins, whichever format it is.
  */
+// dc-20261207-001. When a job's cron is edited, `lastOccurrenceBefore` evaluates the NEW
+// cron and can return an occurrence from before the edit existed, which the job could never
+// have run: hank re-anchored fd77a3c1 from `10 9 12 9 *` to `10 9 6 12 *` at 19:36Z on
+// 2026-12-07 and the next pass flagged the 12-06 occurrence, and would have for a year.
+// The scheduler record carries no edit time, so it comes from the CAS writer's before-images:
+// each is jobs.json as it stood just before a write. Newest first, the first image whose cron
+// for this job differs from the live one was taken just before the edit, so its timestamp is
+// the edit time (a few ms early, the direction that suppresses less, not more).
+// Every failure here (no dir, pruned images, unreadable file, an edit that bypassed the CAS
+// writer, a cron changed and changed back) returns null, which leaves today's warning in
+// place: the gate can only fail toward noise, never toward silence.
+const CAS_BEFORE_IMAGE = /^jobs\.json\.(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\.[0-9a-f]+\.before$/;
+// Before-images are write-once, so a parse is cached by path for the process lifetime.
+const beforeImageCrons = new Map<string, Map<string, string> | null>();
+
+function beforeImageCronsFor(file: string): Map<string, string> | null {
+  if (beforeImageCrons.has(file)) return beforeImageCrons.get(file)!;
+  let crons: Map<string, string> | null = null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { jobs?: Array<{ id?: unknown; cron?: unknown }> };
+    if (Array.isArray(parsed.jobs)) {
+      crons = new Map();
+      for (const j of parsed.jobs) {
+        if (typeof j?.id === 'string' && typeof j.cron === 'string') crons.set(j.id, j.cron);
+      }
+    }
+  } catch {
+    crons = null;
+  }
+  beforeImageCrons.set(file, crons);
+  return crons;
+}
+
+export function lastCronEditMs(schedulerRoot: string, jobId: string, liveCron: string): number | null {
+  const dir = path.join(schedulerRoot, 'cas-before-images');
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const images = names
+    .map((name) => ({ name, m: CAS_BEFORE_IMAGE.exec(name) }))
+    .filter((x): x is { name: string; m: RegExpExecArray } => x.m !== null)
+    .sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
+  for (const { name, m } of images) {
+    const crons = beforeImageCronsFor(path.join(dir, name));
+    if (!crons) continue;
+    const cron = crons.get(jobId);
+    // Absent: the job did not exist yet, so every older image predates it too. Creation is
+    // the `created` gate's question, not this one.
+    if (cron === undefined) return null;
+    if (cron !== liveCron) {
+      const ms = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+      return Number.isFinite(ms) ? ms : null;
+    }
+  }
+  return null;
+}
+
 function latestCompletionMtimeForJob(logsDir: string, jobId: string): string | undefined {
   try {
     const prefix = `${jobId}-`;
@@ -901,6 +961,10 @@ function buildSchedulerHealth(schedulerRoot: string, now: Date, openPrDigestStat
         });
         return [];
       }
+      // Not stale: the occurrence predates the last edit of this job's cron (dc-20261207-001).
+      // Looked up only here, on the about-to-flag path, so a normal pass reads no images.
+      const cronEditedMs = lastCronEditMs(schedulerRoot, job.id ?? '', job.cron ?? '');
+      if (cronEditedMs !== null && due.getTime() < cronEditedMs) return [];
       // `created` absent but a completion artifact exists: the artifact PROVES the job
       // existed when it ran, so a phantom pre-creation occurrence is ruled out by evidence
       // rather than by a field. This is why absent-`created` is not blanket-`unknown`:
