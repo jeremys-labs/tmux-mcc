@@ -484,26 +484,6 @@ function loadSchedulerJobs(schedulerRoot: string): SchedulerJob[] {
   return parsed?.jobs ?? [];
 }
 
-/**
- * Newest COMPLETION evidence for a job, or undefined.
- *
- * dc-20260923-004. This read `.log` only. The scheduler stopped writing per-job `.log`
- * around the June/July 2026 artifact cutover -- newest per-job `.log` on disk is
- * 2026-06-07, while `.run-result.json` runs to today -- so for three and a half months the
- * check could not see a fresh artifact for ANY job. All 63 enabled recurring jobs were
- * flagged, every day, which is zero true negatives: a job that genuinely stopped was
- * formally indistinguishable from the 62 that hadn't.
- *
- * `.prompt.txt` and `.system.txt` are EXCLUDED deliberately. Both are written BEFORE spawn,
- * so counting them would report a job healthy because it was ATTEMPTED -- a check passing
- * because its input arrived, which is the exact defect class this row exists for. Only
- * `persistRunResult` (scheduler-firing.ts) writes `.run-result.json`, and it writes on
- * child close for success, failure and timeout. (Eli's correction; I had listed all three
- * extensions together in my own report.)
- *
- * Legacy `.log` stays readable through the migration but cannot outrank current evidence:
- * newest accepted artifact wins, whichever format it is.
- */
 // dc-20261207-001. When a job's cron is edited, `lastOccurrenceBefore` evaluates the NEW
 // cron and can return an occurrence from before the edit existed, which the job could never
 // have run: hank re-anchored fd77a3c1 from `10 9 12 9 *` to `10 9 6 12 *` at 19:36Z on
@@ -514,7 +494,11 @@ function loadSchedulerJobs(schedulerRoot: string): SchedulerJob[] {
 // the edit time (a few ms early, the direction that suppresses less, not more).
 // Every failure here (no dir, pruned images, unreadable file, an edit that bypassed the CAS
 // writer, a cron changed and changed back) returns null, which leaves today's warning in
-// place: the gate can only fail toward noise, never toward silence.
+// place, so a lookup failure fails toward noise, never toward silence.
+// ONE CASE DOES FAIL TOWARD SILENCE (isla, PR #57 review): a REAL miss under the old cron
+// whose new-cron occurrence also precedes the edit. Daily 09:00 missed, cron moved to 09:05
+// at noon: today's 09:05 is earlier than the edit, so the miss is suppressed. It costs one
+// cycle -- the next occurrence is checked normally -- and is accepted for that reason.
 const CAS_BEFORE_IMAGE = /^jobs\.json\.(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\.[0-9a-f]+\.before$/;
 // Before-images are write-once, so a parse is cached by path for the process lifetime.
 const beforeImageCrons = new Map<string, Map<string, string> | null>();
@@ -564,6 +548,26 @@ export function lastCronEditMs(schedulerRoot: string, jobId: string, liveCron: s
   return null;
 }
 
+/**
+ * Newest COMPLETION evidence for a job, or undefined.
+ *
+ * dc-20260923-004. This read `.log` only. The scheduler stopped writing per-job `.log`
+ * around the June/July 2026 artifact cutover -- newest per-job `.log` on disk is
+ * 2026-06-07, while `.run-result.json` runs to today -- so for three and a half months the
+ * check could not see a fresh artifact for ANY job. All 63 enabled recurring jobs were
+ * flagged, every day, which is zero true negatives: a job that genuinely stopped was
+ * formally indistinguishable from the 62 that hadn't.
+ *
+ * `.prompt.txt` and `.system.txt` are EXCLUDED deliberately. Both are written BEFORE spawn,
+ * so counting them would report a job healthy because it was ATTEMPTED -- a check passing
+ * because its input arrived, which is the exact defect class this row exists for. Only
+ * `persistRunResult` (scheduler-firing.ts) writes `.run-result.json`, and it writes on
+ * child close for success, failure and timeout. (Eli's correction; I had listed all three
+ * extensions together in my own report.)
+ *
+ * Legacy `.log` stays readable through the migration but cannot outrank current evidence:
+ * newest accepted artifact wins, whichever format it is.
+ */
 function latestCompletionMtimeForJob(logsDir: string, jobId: string): string | undefined {
   try {
     const prefix = `${jobId}-`;
