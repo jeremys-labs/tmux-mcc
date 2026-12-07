@@ -1135,16 +1135,27 @@ describe('staleRecurring measures MISSED OCCURRENCES, not an estimated period (d
         { name: 'jobs.json.2026-09-10T12-00-00-000Z.abcdef012345.before', body: { jobs: [] } },
       ]).then((r) => { expect(ids(r)).toContain('edited-job'); }));
 
-    it('an image without the job ends the search, even if an older one holds an old cron', () =>
-      // A newer image lacking the job means it did not exist then; an older image with the
-      // same id is a previous incarnation, and its cron is not an edit of this one.
+    it('the deciding image lacking the job is unknown, so still flagged', () =>
       scheduler([edited], [], NOW, undefined, [
-        { name: 'jobs.json.2026-09-12T12-00-00-000Z.abcdef012345.before', body: { jobs: [] } },
-        img('2026-09-10T12-00-00-000Z', '0 9 20 * *'),
+        { name: 'jobs.json.2026-09-10T12-00-00-000Z.abcdef012345.before', body: { jobs: [] } },
+        img('2026-09-12T12-00-00-000Z', '0 9 20 * *'),
       ]).then((r) => { expect(ids(r)).toContain('edited-job'); }));
 
-    // Codex, PR #57: an occurrence the previous cron ALSO required is a real miss, never excused.
-    it('previous cron also required the occurrence (daily -> monthly on the 2nd): still flagged', () =>
+    it('an image from BEFORE the occurrence does not decide it: still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [img('2026-08-01T12-00-00-000Z', '0 9 20 * *')]).then((r) => {
+        expect(ids(r)).toContain('edited-job');
+      }));
+
+    // Codex, PR #57 second finding: changed AFTER the miss and then REVERTED. The latest edit's
+    // previous cron says "not required"; the history says it was.
+    it('a cron changed and reverted after a miss: the cron in force at the miss decides, still flagged', () =>
+      scheduler([edited], [], NOW, undefined, [
+        img('2026-09-10T12-00-00-000Z', '0 9 2 * *'),
+        img('2026-09-12T12-00-00-000Z', '0 9 20 * *'),
+      ]).then((r) => { expect(ids(r)).toContain('edited-job'); }));
+
+    // Codex, PR #57 first finding: an occurrence the cron in force ALSO required is a real miss.
+    it('cron in force also required the occurrence (daily -> monthly on the 2nd): still flagged', () =>
       scheduler([edited], [], NOW, undefined, [img('2026-09-10T12-00-00-000Z', '0 9 * * *')]).then((r) => {
         expect(ids(r)).toContain('edited-job');
       }));
@@ -1154,7 +1165,7 @@ describe('staleRecurring measures MISSED OCCURRENCES, not an estimated period (d
         expect(ids(r)).toContain('edited-job');
       }));
 
-    it('an unparseable previous cron counts as having required it: still flagged', () =>
+    it('an unparseable cron in force counts as having required it: still flagged', () =>
       scheduler([edited], [], NOW, undefined, [img('2026-09-10T12-00-00-000Z', 'not a cron')]).then((r) => {
         expect(ids(r)).toContain('edited-job');
       }));

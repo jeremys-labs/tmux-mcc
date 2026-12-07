@@ -488,21 +488,26 @@ function loadSchedulerJobs(schedulerRoot: string): SchedulerJob[] {
 // cron and can return an occurrence from before the edit existed, which the job could never
 // have run: hank re-anchored fd77a3c1 from `10 9 12 9 *` to `10 9 6 12 *` at 19:36Z on
 // 2026-12-07 and the next pass flagged the 12-06 occurrence, and would have for a year.
-// The scheduler record carries no edit time, so it comes from the CAS writer's before-images:
-// each is jobs.json as it stood just before a write. Newest first, the first image whose cron
-// for this job differs from the live one was taken just before the edit, so its timestamp is
-// the edit time (a few ms early, the direction that suppresses less, not more).
-// Every failure here (no dir, pruned images, unreadable file, an edit that bypassed the CAS
-// writer, a cron changed and changed back) returns null, which leaves today's warning in
-// place, so a lookup failure fails toward noise, never toward silence.
-// ONE CASE DOES FAIL TOWARD SILENCE (isla, PR #57 review): a REAL miss under the old cron
-// whose new-cron occurrence also precedes the edit. Daily 09:00 missed, cron moved to 09:05
-// at noon: today's 09:05 is earlier than the edit, so the miss is suppressed. It costs one
-// cycle -- the next occurrence is checked normally -- and is accepted for that reason.
-// An occurrence the PREVIOUS cron also required is never excused (Codex, PR #57): an edit
-// that keeps the date -- an equivalent rewrite, daily -> weekdays on a weekday, an annual
-// job re-timed but not re-dated -- would otherwise hide a real miss, for an annual job until
-// the following year. Only the most recent edit's previous cron is consulted.
+//
+// The question is "which cron was IN FORCE at the occurrence, and did it require it?". The
+// scheduler record carries no history, so it comes from the CAS writer's before-images: each
+// is jobs.json as it stood just before a write. The OLDEST image stamped after the occurrence
+// shows the state just before the first write after it -- the state in force at it. No such
+// image means no write since, so the live cron was in force and required it.
+//
+// Asking about the occurrence's own time, not the latest edit, is what closes both Codex
+// findings on PR #57: an edit that KEEPS the occurrence (an equivalent rewrite, daily ->
+// weekdays on a weekday, an annual job re-timed but not re-dated), and a cron changed and
+// then REVERTED after a miss. Either one, judged by the latest edit alone, would hide a real
+// miss -- for an annual job until the following year.
+//
+// Every failure (no dir, pruned images, the deciding image unreadable or without the job, an
+// edit that bypassed the CAS writer, an unparseable cron) returns "required", which leaves
+// today's warning in place: lookup failures fail toward noise, never toward silence.
+// ONE CASE DOES FAIL TOWARD SILENCE (isla, PR #57 review): a real miss under the old cron at
+// a time the new cron does not share. Daily 09:00 missed, moved to 09:05 at noon: today's
+// 09:05 was not required by the 09:00 cron in force at it, so it is excused, and the 09:00
+// miss is never asked about. It costs one cycle -- the next occurrence is checked normally.
 const CAS_BEFORE_IMAGE = /^jobs\.json\.(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z\.[0-9a-f]+\.before$/;
 // Before-images are write-once, so a parse is cached by path for the process lifetime.
 const beforeImageCrons = new Map<string, Map<string, string> | null>();
@@ -525,40 +530,39 @@ function beforeImageCronsFor(file: string): Map<string, string> | null {
   return crons;
 }
 
-// An unparseable previous cron counts as having required the occurrence: when in doubt, flag.
-function previousCronRequired(previousCron: string, due: Date): boolean {
-  try {
-    return cronMatches(parseCron(previousCron), due);
-  } catch {
-    return true;
-  }
-}
-
-export function lastCronEdit(schedulerRoot: string, jobId: string, liveCron: string): { ms: number; previousCron: string } | null {
-  const dir = path.join(schedulerRoot, 'cas-before-images');
+/**
+ * The cron in force for `jobId` at `at`, per the before-images; `liveCron` when no write
+ * has happened since; null when the deciding image cannot answer (treat as required).
+ */
+export function cronInForceAt(schedulerRoot: string, jobId: string, liveCron: string, at: Date): string | null {
   let names: string[];
   try {
-    names = fs.readdirSync(dir);
+    names = fs.readdirSync(path.join(schedulerRoot, 'cas-before-images'));
   } catch {
     return null;
   }
-  const images = names
-    .map((name) => ({ name, m: CAS_BEFORE_IMAGE.exec(name) }))
-    .filter((x): x is { name: string; m: RegExpExecArray } => x.m !== null)
-    .sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0));
-  for (const { name, m } of images) {
-    const crons = beforeImageCronsFor(path.join(dir, name));
-    if (!crons) continue;
-    const cron = crons.get(jobId);
-    // Absent: the job did not exist yet, so every older image predates it too. Creation is
-    // the `created` gate's question, not this one.
-    if (cron === undefined) return null;
-    if (cron !== liveCron) {
-      const ms = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
-      return Number.isFinite(ms) ? { ms, previousCron: cron } : null;
-    }
+  let oldest: string | undefined;
+  for (const name of names) {
+    const m = CAS_BEFORE_IMAGE.exec(name);
+    if (!m) continue;
+    const ms = Date.parse(`${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z`);
+    if (!Number.isFinite(ms) || ms <= at.getTime()) continue;
+    if (oldest === undefined || name < oldest) oldest = name;
   }
-  return null;
+  if (oldest === undefined) return liveCron;
+  const crons = beforeImageCronsFor(path.join(schedulerRoot, 'cas-before-images', oldest));
+  return crons?.get(jobId) ?? null;
+}
+
+// Was `due` required by the cron in force at it? Unknown or unparseable counts as required.
+function occurrenceWasRequired(schedulerRoot: string, jobId: string, liveCron: string, due: Date): boolean {
+  const cron = cronInForceAt(schedulerRoot, jobId, liveCron, due);
+  if (cron === null) return true;
+  try {
+    return cronMatches(parseCron(cron), due);
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -978,11 +982,10 @@ function buildSchedulerHealth(schedulerRoot: string, now: Date, openPrDigestStat
         });
         return [];
       }
-      // Not stale: the occurrence predates the last edit of this job's cron AND the cron in
-      // force before that edit did not require it (dc-20261207-001). Looked up only here, on
-      // the about-to-flag path, so a normal pass reads no images.
-      const edit = lastCronEdit(schedulerRoot, job.id ?? '', job.cron ?? '');
-      if (edit && due.getTime() < edit.ms && !previousCronRequired(edit.previousCron, due)) return [];
+      // Not stale: the cron in force at the occurrence did not require it -- it was edited in
+      // afterwards (dc-20261207-001). Looked up only here, on the about-to-flag path, so a
+      // normal pass reads no images.
+      if (!occurrenceWasRequired(schedulerRoot, job.id ?? '', job.cron ?? '', due)) return [];
       // `created` absent but a completion artifact exists: the artifact PROVES the job
       // existed when it ran, so a phantom pre-creation occurrence is ruled out by evidence
       // rather than by a field. This is why absent-`created` is not blanket-`unknown`:
