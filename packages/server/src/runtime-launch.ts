@@ -4,6 +4,7 @@ import { pathToFileURL } from 'url';
 import { buildRuntimeLaunchPlan, parseSupportedRuntime } from './services/runtime-launch-plan.js';
 import { assertActiveRosterAgent } from './services/runtime-launch-admission.js';
 import { projectRuntimeMcpServers } from './services/runtime-mcp-projection.js';
+import { withoutOpenAiApiKey } from './services/runtime-codex-secret.js';
 
 type ParsedArgs = {
   agent: string;
@@ -113,10 +114,11 @@ export function runRuntimeLaunch(
     });
   }
 
+  const inheritedEnv = runtime === 'codex' ? withoutOpenAiApiKey(process.env) : process.env;
   const child = dependencies.spawnRuntime(plan.command, plan.args, {
     cwd: plan.cwd,
     env: {
-      ...process.env,
+      ...inheritedEnv,
       ...plan.env,
     },
     stdio: 'inherit',

@@ -4,6 +4,12 @@ import { runRuntimeLaunch } from '../runtime-launch.js';
 import { runScheduledRuntimeJob } from '../runtime-scheduled-job.js';
 import { assertActiveRosterAgent } from './runtime-launch-admission.js';
 import type { RuntimeLaunchPlan } from './runtime-launch-plan.js';
+import {
+  OPENAI_API_KEY_REF,
+  OP_AGENTS,
+  codexSecretSpawn,
+  withoutOpenAiApiKey,
+} from './runtime-codex-secret.js';
 
 function rosterResult(agent: string, status: string, exit = status === 'active' ? 0 : 1) {
   return {
@@ -20,6 +26,17 @@ function rosterResult(agent: string, status: string, exit = status === 'active' 
 }
 
 describe('runtime launch roster admission', () => {
+  it('removes a plaintext OpenAI key from the long-lived parent environment', () => {
+    expect(withoutOpenAiApiKey({ OPENAI_API_KEY: 'must-not-survive', KEEP: 'yes' })).toEqual({ KEEP: 'yes' });
+  });
+
+  it('resolves the key only at the final Codex exec through the allowlisted 1Password wrapper', () => {
+    expect(codexSecretSpawn(['--model', 'gpt-test'])).toEqual({
+      command: OP_AGENTS,
+      args: ['run', `OPENAI_API_KEY=${OPENAI_API_KEY_REF}`, '--', 'codex', '--model', 'gpt-test'],
+    });
+  });
+
   it('admits only the canonical active result', () => {
     const run = vi.fn(() => rosterResult('eli', 'active'));
     expect(() => assertActiveRosterAgent('eli', { run: run as never })).not.toThrow();
@@ -128,6 +145,38 @@ describe('runtime launch roster admission', () => {
     },
   );
 
+  it('does not pass an inherited OpenAI key through the long-lived Codex launcher', () => {
+    const prior = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = 'plaintext-must-not-reach-wrapper';
+    try {
+      const child = new EventEmitter();
+      let spawnedEnv: NodeJS.ProcessEnv | undefined;
+      const spawnRuntime = vi.fn((_command: string, _args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+        spawnedEnv = options.env;
+        return child;
+      });
+      const plan: RuntimeLaunchPlan = {
+        agent: 'eli', runtime: 'codex', command: 'npm', args: ['run:codex-wrapper'],
+        cwd: '/tmp/eli', env: {},
+      };
+      runRuntimeLaunch(
+        ['--agent', 'eli', '--runtime', 'codex', '--cd', '/tmp/eli'],
+        {
+          admit: vi.fn(),
+          buildPlan: vi.fn(() => plan),
+          parseRuntime: vi.fn(() => 'codex' as const),
+          projectMcp: vi.fn(),
+          spawnRuntime: spawnRuntime as never,
+          write: vi.fn(),
+        },
+      );
+      expect(spawnedEnv).not.toHaveProperty('OPENAI_API_KEY');
+    } finally {
+      if (prior === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prior;
+    }
+  });
+
   it.each(['claude', 'codex'] as const)(
     'a dormant scheduled fixture reaches neither the %s plan nor runtime spawn',
     (runtime) => {
@@ -182,6 +231,39 @@ describe('runtime launch roster admission', () => {
       );
     },
   );
+
+  it('does not pass an inherited OpenAI key through a scheduled Codex launcher', () => {
+    const prior = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = 'plaintext-must-not-reach-wrapper';
+    try {
+      const child = new EventEmitter();
+      let spawnedEnv: NodeJS.ProcessEnv | undefined;
+      const spawnRuntime = vi.fn((_command: string, _args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+        spawnedEnv = options.env;
+        return child;
+      });
+      const plan: RuntimeLaunchPlan = {
+        agent: 'eli', runtime: 'codex', command: 'npm', args: ['run:codex-wrapper'],
+        cwd: '/tmp/eli', env: {},
+      };
+      runScheduledRuntimeJob(
+        ['--agent', 'eli', '--runtime', 'codex', '--prompt-file', '/tmp/prompt'],
+        {
+          admit: vi.fn(),
+          buildPlan: vi.fn(() => plan) as never,
+          parseRuntime: vi.fn(() => 'codex' as const),
+          runtimeFromExecutor: vi.fn() as never,
+          readFile: vi.fn(() => 'prompt') as never,
+          spawnRuntime: spawnRuntime as never,
+          write: vi.fn(),
+        },
+      );
+      expect(spawnedEnv).not.toHaveProperty('OPENAI_API_KEY');
+    } finally {
+      if (prior === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = prior;
+    }
+  });
 });
 
 // A clock the test drives. Both the per-attempt spawn timeout and the backoff sleep consume

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import { spawn } from 'child_process';
+import { withoutOpenAiApiKey } from './services/runtime-codex-secret.js';
 import { pathToFileURL } from 'url';
 import {
   buildScheduledRuntimeJobPlan,
@@ -124,10 +125,11 @@ export function runScheduledRuntimeJob(
     return null;
   }
 
+  const inheritedEnv = runtime === 'codex' ? withoutOpenAiApiKey(process.env) : process.env;
   const child = dependencies.spawnRuntime(plan.command, plan.args, {
     cwd: plan.cwd,
     env: {
-      ...process.env,
+      ...inheritedEnv,
       ...plan.env,
     },
     stdio: 'inherit',

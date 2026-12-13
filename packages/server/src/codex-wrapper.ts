@@ -24,6 +24,7 @@ import { createRuntimeTaskQueue } from './services/runtime-task-queue.js';
 import { parseRuntimeWrapperArgs } from './services/runtime-wrapper-args.js';
 import { appendInjectionJournalEntry, type InjectionSource } from './services/runtime-injection-journal.js';
 import { ensureCodexUpdateGuard } from './services/codex-update-guard.js';
+import { codexSecretSpawn, withoutOpenAiApiKey } from './services/runtime-codex-secret.js';
 
 process.env.AGENT_MAIL_DIR ??= '/Volumes/Repo-Drive/agents/SHARED/agent-mail';
 
@@ -132,11 +133,9 @@ function appendRuntimeLog(line: string): void {
 }
 
 function createCodexEnv(source: NodeJS.ProcessEnv): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(source)) {
-    if (value === undefined) continue;
-    if (key.startsWith('npm_')) continue;
-    env[key] = value;
+  const env = withoutOpenAiApiKey(source);
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('npm_')) delete env[key];
   }
   return env;
 }
@@ -164,7 +163,10 @@ if (updateGuard.status === 'explicitly-enabled' || updateGuard.status === 'no-co
   appendRuntimeLog('codex update guard WARNING: startup update check not disabled — headless boot may wedge on the update dialog');
 }
 
-const term = pty.spawn('codex', codexArgs, {
+// Keep OPENAI_API_KEY out of the long-lived launcher/npm/wrapper environment. The
+// allowlisted 1Password helper resolves it only in the final exec that becomes Codex.
+const codexSpawn = codexSecretSpawn(codexArgs);
+const term = pty.spawn(codexSpawn.command, codexSpawn.args, {
   name: process.env.TERM || 'xterm-256color',
   cols: process.stdout.columns || 120,
   rows: process.stdout.rows || 40,
