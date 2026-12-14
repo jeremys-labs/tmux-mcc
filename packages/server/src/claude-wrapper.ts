@@ -23,6 +23,12 @@ import { appendInjectionJournalEntry } from './services/runtime-injection-journa
 import { createStdinGate } from './services/runtime-stdin-gate.js';
 import { createRuntimeTaskQueue } from './services/runtime-task-queue.js';
 import { parseRuntimeWrapperArgs } from './services/runtime-wrapper-args.js';
+import {
+  claudeScreenIsIdle,
+  deliverClaudeEventWithReceipt,
+  resolveClaudeProjectDir,
+  waitForClaudeIdle,
+} from './services/runtime-claude-delivery.js';
 
 process.env.AGENT_MAIL_DIR ??= '/Volumes/Repo-Drive/agents/SHARED/agent-mail';
 
@@ -147,10 +153,53 @@ function logRuntime(message: string): void {
 const claudeSubmitOptions = {
   chunkDelayMs: Number(process.env.CLAUDE_WRAPPER_PROMPT_CHUNK_DELAY_MS ?? '60'),
 };
+const claudeProjectDir = resolveClaudeProjectDir(cwd);
+const claudeIdleTimeoutMs = Number(process.env.CLAUDE_WRAPPER_IDLE_TIMEOUT_MS ?? '90000');
+const claudeReceiptTimeoutMs = Number(process.env.CLAUDE_WRAPPER_RECEIPT_TIMEOUT_MS ?? '20000');
 
-function submitClaudePrompt(prompt: string): Promise<unknown> {
-  return submitRuntimePrompt(term, prompt, {
+async function waitForIdlePrompt(): Promise<void> {
+  if (!readRenderedScreen) throw new Error('Claude idle gate unavailable: TMUX_PANE is not set');
+  await waitForClaudeIdle({ readScreen: readRenderedScreen, timeoutMs: claudeIdleTimeoutMs });
+}
+
+function assertStillIdle(): void {
+  if (!readRenderedScreen || !claudeScreenIsIdle(readRenderedScreen())) {
+    throw new Error('Claude left the idle prompt before injection');
+  }
+}
+
+async function submitClaudePromptAtIdle(prompt: string): Promise<void> {
+  await submitRuntimePrompt(term, prompt, {
     ...claudeSubmitOptions,
+  });
+}
+
+async function deliverClaudePrompt(prompt: string, onBeforeSubmit: () => void): Promise<void> {
+  await waitForIdlePrompt();
+  await stdinGate.run(async () => {
+    assertStillIdle();
+    onBeforeSubmit();
+    await submitClaudePromptAtIdle(prompt);
+  });
+}
+
+async function submitClaudeEventPrompt(
+  prompt: string,
+  eventId: string,
+  onBeforeSubmit: () => void,
+): Promise<void> {
+  if (!readRenderedScreen) throw new Error('Claude idle gate unavailable: TMUX_PANE is not set');
+  await deliverClaudeEventWithReceipt({
+    readScreen: readRenderedScreen,
+    projectDir: claudeProjectDir,
+    eventId,
+    idleTimeoutMs: claudeIdleTimeoutMs,
+    receiptTimeoutMs: claudeReceiptTimeoutMs,
+    submit: () => stdinGate.run(async () => {
+      assertStillIdle();
+      onBeforeSubmit();
+      await submitClaudePromptAtIdle(prompt);
+    }),
   });
 }
 
@@ -164,9 +213,8 @@ const pollers = startRuntimeInboxPollers({
   handoff: {
     workspace: cwd,
     submitHandoff: async (prompt) => {
-      logRuntime(formatInjectionLog('handoff', undefined, prompt));
       await new Promise((resolve) => setTimeout(resolve, handoffSubmitDelayMs));
-      await stdinGate.run(() => submitClaudePrompt(prompt));
+      await deliverClaudePrompt(prompt, () => logRuntime(formatInjectionLog('handoff', undefined, prompt)));
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),
         source: 'handoff',
@@ -176,8 +224,7 @@ const pollers = startRuntimeInboxPollers({
   },
   blueBubbles: {
     submitPrompt: async (prompt, entry) => {
-      logRuntime(formatInjectionLog('bluebubbles', entry.id, prompt));
-      await stdinGate.run(() => submitClaudePrompt(prompt));
+      await deliverClaudePrompt(prompt, () => logRuntime(formatInjectionLog('bluebubbles', entry.id, prompt)));
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),
         source: 'bluebubbles',
@@ -186,31 +233,34 @@ const pollers = startRuntimeInboxPollers({
     },
   },
   discord: {
-    submitPrompt: async (prompt, entry) => stdinGate.run(async () => {
-      const switchResult = detectModelSwitch(entry.content);
-      if (switchResult.matched && switchResult.model) {
-        logRuntime(`model switch requested via discord ${entry.id}: /model ${switchResult.model}`);
-        await runtimeEvents.emit('onModelSwitch', {
+    submitPrompt: async (prompt, entry) => {
+      await waitForIdlePrompt();
+      await stdinGate.run(async () => {
+        assertStillIdle();
+        const switchResult = detectModelSwitch(entry.content);
+        if (switchResult.matched && switchResult.model) {
+          logRuntime(`model switch requested via discord ${entry.id}: /model ${switchResult.model}`);
+          await runtimeEvents.emit('onModelSwitch', {
+            source: 'discord',
+            messageId: entry.id,
+            metadata: { model: switchResult.model },
+          });
+          await injectModelSwitch(term, switchResult.model);
+        }
+        logRuntime(formatInjectionLog('discord', entry.id, prompt));
+        await submitClaudePromptAtIdle(prompt);
+        appendInjectionJournalEntry(contentRoot, agentKey, {
+          ts: new Date().toISOString(),
           source: 'discord',
-          messageId: entry.id,
-          metadata: { model: switchResult.model },
+          promptLength: prompt.length,
         });
-        await injectModelSwitch(term, switchResult.model);
-      }
-      logRuntime(formatInjectionLog('discord', entry.id, prompt));
-      await submitClaudePrompt(prompt);
-      appendInjectionJournalEntry(contentRoot, agentKey, {
-        ts: new Date().toISOString(),
-        source: 'discord',
-        promptLength: prompt.length,
       });
-    }),
+    },
   },
   agentMail: {
     mailStore: store,
     submitPrompt: async (prompt, message) => {
-      logRuntime(formatInjectionLog('mail', message.id, prompt));
-      await stdinGate.run(() => submitClaudePrompt(prompt));
+      await deliverClaudePrompt(prompt, () => logRuntime(formatInjectionLog('mail', message.id, prompt)));
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),
         source: 'agent-mail',
@@ -221,8 +271,11 @@ const pollers = startRuntimeInboxPollers({
   eventInbox: {
     eventInbox,
     submitPrompt: async (prompt, event) => {
-      logRuntime(formatInjectionLog('event-inbox', event.id, prompt));
-      await stdinGate.run(() => submitClaudePrompt(prompt));
+      await submitClaudeEventPrompt(
+        prompt,
+        String(event.id),
+        () => logRuntime(formatInjectionLog('event-inbox', event.id, prompt)),
+      );
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),
         source: 'event-inbox',
