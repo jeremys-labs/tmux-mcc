@@ -68,6 +68,29 @@ describe('Claude idle detection', () => {
 });
 
 describe('Claude event-inbox consumption receipt', () => {
+  it('delivers without a tmux screen while still requiring a transcript receipt', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
+    tempDirs.push(projectDir);
+    const transcript = path.join(projectDir, 'session.jsonl');
+    fs.writeFileSync(transcript, '');
+    const submit = vi.fn(async () => {
+      fs.appendFileSync(transcript, `${JSON.stringify({
+        type: 'user',
+        message: { role: 'user', content: '[Event Inbox] New buzz event.\nid: 1784\n' },
+      })}\n`);
+    });
+
+    await deliverClaudeEventWithReceipt({
+      projectDir,
+      eventId: '1784',
+      receiptTimeoutMs: 50,
+      pollMs: 1,
+      submit,
+    });
+
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
   it('snapshots before submit so a synchronously written user turn is observed', async () => {
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
     tempDirs.push(projectDir);

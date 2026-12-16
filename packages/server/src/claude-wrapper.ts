@@ -158,12 +158,12 @@ const claudeIdleTimeoutMs = Number(process.env.CLAUDE_WRAPPER_IDLE_TIMEOUT_MS ??
 const claudeReceiptTimeoutMs = Number(process.env.CLAUDE_WRAPPER_RECEIPT_TIMEOUT_MS ?? '20000');
 
 async function waitForIdlePrompt(): Promise<void> {
-  if (!readRenderedScreen) throw new Error('Claude idle gate unavailable: TMUX_PANE is not set');
+  if (!readRenderedScreen) return;
   await waitForClaudeIdle({ readScreen: readRenderedScreen, timeoutMs: claudeIdleTimeoutMs });
 }
 
 function assertStillIdle(): void {
-  if (!readRenderedScreen || !claudeScreenIsIdle(readRenderedScreen())) {
+  if (readRenderedScreen && !claudeScreenIsIdle(readRenderedScreen())) {
     throw new Error('Claude left the idle prompt before injection');
   }
 }
@@ -188,9 +188,8 @@ async function submitClaudeEventPrompt(
   eventId: string,
   onBeforeSubmit: () => void,
 ): Promise<void> {
-  if (!readRenderedScreen) throw new Error('Claude idle gate unavailable: TMUX_PANE is not set');
   await deliverClaudeEventWithReceipt({
-    readScreen: readRenderedScreen,
+    ...(readRenderedScreen ? { readScreen: readRenderedScreen } : {}),
     projectDir: claudeProjectDir,
     eventId,
     idleTimeoutMs: claudeIdleTimeoutMs,

@@ -23,7 +23,7 @@ export interface ClaudeReceiptWaitOptions {
 }
 
 export interface ClaudeEventDeliveryOptions {
-  readScreen: () => string | null;
+  readScreen?: () => string | null;
   projectDir: string;
   eventId: string;
   submit: () => Promise<void>;
@@ -180,11 +180,13 @@ export async function waitForClaudeEventReceipt(
 /** The event-inbox delivery boundary: terminal submission is not success. Success requires
  * a matching user turn in Claude's transcript, which is what allows the caller to ACK. */
 export async function deliverClaudeEventWithReceipt(options: ClaudeEventDeliveryOptions): Promise<void> {
-  await waitForClaudeIdle({
-    readScreen: options.readScreen,
-    timeoutMs: options.idleTimeoutMs,
-    pollMs: options.pollMs,
-  });
+  if (options.readScreen) {
+    await waitForClaudeIdle({
+      readScreen: options.readScreen,
+      timeoutMs: options.idleTimeoutMs,
+      pollMs: options.pollMs,
+    });
+  }
   const cursor = snapshotClaudeTranscripts(options.projectDir);
   await options.submit();
   await waitForClaudeEventReceipt(cursor, options.eventId, {
