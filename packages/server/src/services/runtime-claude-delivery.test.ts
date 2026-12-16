@@ -91,6 +91,23 @@ describe('Claude event-inbox consumption receipt', () => {
     expect(submit).toHaveBeenCalledOnce();
   });
 
+  it('rejects without a tmux screen when submission produces no transcript receipt', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
+    tempDirs.push(projectDir);
+    fs.writeFileSync(path.join(projectDir, 'session.jsonl'), '');
+    const submit = vi.fn(async () => undefined);
+
+    await expect(deliverClaudeEventWithReceipt({
+      projectDir,
+      eventId: '1784',
+      receiptTimeoutMs: 5,
+      pollMs: 1,
+      submit,
+    })).rejects.toThrow('did not consume event-inbox 1784');
+
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
   it('snapshots before submit so a synchronously written user turn is observed', async () => {
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
     tempDirs.push(projectDir);
