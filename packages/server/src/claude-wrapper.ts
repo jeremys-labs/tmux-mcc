@@ -25,7 +25,9 @@ import { createRuntimeTaskQueue } from './services/runtime-task-queue.js';
 import { parseRuntimeWrapperArgs } from './services/runtime-wrapper-args.js';
 import {
   claudeScreenIsIdle,
+  createHumanEventAttemptGate,
   deliverClaudeEventWithReceipt,
+  eventInboxOriginIsHuman,
   resolveClaudeProjectDir,
   waitForClaudeIdle,
 } from './services/runtime-claude-delivery.js';
@@ -156,6 +158,11 @@ const claudeSubmitOptions = {
 const claudeProjectDir = resolveClaudeProjectDir(cwd);
 const claudeIdleTimeoutMs = Number(process.env.CLAUDE_WRAPPER_IDLE_TIMEOUT_MS ?? '90000');
 const claudeReceiptTimeoutMs = Number(process.env.CLAUDE_WRAPPER_RECEIPT_TIMEOUT_MS ?? '20000');
+const shouldAttemptHumanEventMidTurn = createHumanEventAttemptGate();
+
+logRuntime(
+  `idle gate: ${readRenderedScreen ? 'on' : 'off, no TMUX_PANE'}; human mid-turn exemption: on, one attempt then idle-gated retry`,
+);
 
 async function waitForIdlePrompt(): Promise<void> {
   if (!readRenderedScreen) return;
@@ -174,10 +181,14 @@ async function submitClaudePromptAtIdle(prompt: string): Promise<void> {
   });
 }
 
-async function deliverClaudePrompt(prompt: string, onBeforeSubmit: () => void): Promise<void> {
-  await waitForIdlePrompt();
+async function deliverClaudePrompt(
+  prompt: string,
+  onBeforeSubmit: () => void,
+  options: { bypassIdleGate?: boolean } = {},
+): Promise<void> {
+  if (!options.bypassIdleGate) await waitForIdlePrompt();
   await stdinGate.run(async () => {
-    assertStillIdle();
+    if (!options.bypassIdleGate) assertStillIdle();
     onBeforeSubmit();
     await submitClaudePromptAtIdle(prompt);
   });
@@ -187,6 +198,7 @@ async function submitClaudeEventPrompt(
   prompt: string,
   eventId: string,
   onBeforeSubmit: () => void,
+  bypassIdleGate = false,
 ): Promise<void> {
   await deliverClaudeEventWithReceipt({
     ...(readRenderedScreen ? { readScreen: readRenderedScreen } : {}),
@@ -194,8 +206,9 @@ async function submitClaudeEventPrompt(
     eventId,
     idleTimeoutMs: claudeIdleTimeoutMs,
     receiptTimeoutMs: claudeReceiptTimeoutMs,
+    bypassIdleGate,
     submit: () => stdinGate.run(async () => {
-      assertStillIdle();
+      if (!bypassIdleGate) assertStillIdle();
       onBeforeSubmit();
       await submitClaudePromptAtIdle(prompt);
     }),
@@ -223,7 +236,11 @@ const pollers = startRuntimeInboxPollers({
   },
   blueBubbles: {
     submitPrompt: async (prompt, entry) => {
-      await deliverClaudePrompt(prompt, () => logRuntime(formatInjectionLog('bluebubbles', entry.id, prompt)));
+      await deliverClaudePrompt(
+        prompt,
+        () => logRuntime(formatInjectionLog('bluebubbles', entry.id, prompt)),
+        { bypassIdleGate: true },
+      );
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),
         source: 'bluebubbles',
@@ -233,9 +250,7 @@ const pollers = startRuntimeInboxPollers({
   },
   discord: {
     submitPrompt: async (prompt, entry) => {
-      await waitForIdlePrompt();
       await stdinGate.run(async () => {
-        assertStillIdle();
         const switchResult = detectModelSwitch(entry.content);
         if (switchResult.matched && switchResult.model) {
           logRuntime(`model switch requested via discord ${entry.id}: /model ${switchResult.model}`);
@@ -270,10 +285,16 @@ const pollers = startRuntimeInboxPollers({
   eventInbox: {
     eventInbox,
     submitPrompt: async (prompt, event) => {
+      const humanOrigin = eventInboxOriginIsHuman(event);
+      const bypassIdleGate = shouldAttemptHumanEventMidTurn(String(event.id), humanOrigin);
+      logRuntime(
+        `event-inbox ${event.id} delivery attempt=${bypassIdleGate ? 'mid-turn' : 'idle-gated'} origin=${humanOrigin ? 'human-or-unknown' : 'fleet-agent'}`,
+      );
       await submitClaudeEventPrompt(
         prompt,
         String(event.id),
         () => logRuntime(formatInjectionLog('event-inbox', event.id, prompt)),
+        bypassIdleGate,
       );
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),

@@ -124,6 +124,7 @@ describe('acceptance (a) end-to-end: the real wrapper, the real log file', () =>
 
     const text = read();
     expect(text).toMatch(/injecting handoff: \d+ chars/);
+    expect(text).toMatch(/idle gate: (?:on|off, no TMUX_PANE); human mid-turn exemption: on, one attempt then idle-gated retry/);
     expect(text).not.toContain(DISTINCTIVE);
   }, 90_000);
 });

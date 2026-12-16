@@ -7,7 +7,9 @@ import { deliverRuntimeEventInbox } from './runtime-event-inbox.js';
 import { createRuntimeEventEmitter } from './runtime-events.js';
 import {
   claudeScreenIsIdle,
+  createHumanEventAttemptGate,
   deliverClaudeEventWithReceipt,
+  eventInboxOriginIsHuman,
   resolveClaudeProjectDir,
   snapshotClaudeTranscripts,
   waitForClaudeEventReceipt,
@@ -67,7 +69,53 @@ describe('Claude idle detection', () => {
   });
 });
 
+describe('Claude human-origin delivery policy', () => {
+  it('fails open for unknown origins and recognizes pinned fleet-agent Buzz keys', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buzz-pubkeys-'));
+    tempDirs.push(dir);
+    const pins = path.join(dir, 'agent-pubkeys.json');
+    fs.writeFileSync(pins, JSON.stringify({ agents: { isla: 'agent-key' } }));
+
+    expect(eventInboxOriginIsHuman({ source: 'buzz', payload: { pubkey: 'agent-key' } }, pins)).toBe(false);
+    expect(eventInboxOriginIsHuman({ source: 'buzz', payload: { pubkey: 'human-key' } }, pins)).toBe(true);
+    expect(eventInboxOriginIsHuman({ source: 'buzz', payload: {} }, pins)).toBe(true);
+    expect(eventInboxOriginIsHuman({ source: 'unknown', payload: null }, pins)).toBe(true);
+    expect(eventInboxOriginIsHuman({ source: 'buzz', payload: { pubkey: 'agent-key' } }, `${pins}.missing`)).toBe(true);
+  });
+
+  it('allows one human mid-turn attempt, then forces retries through the idle gate', () => {
+    const bypass = createHumanEventAttemptGate();
+    expect(bypass('1784', true)).toBe(true);
+    expect(bypass('1784', true)).toBe(false);
+    expect(bypass('1785', true)).toBe(true);
+    expect(bypass('1786', false)).toBe(false);
+  });
+});
+
 describe('Claude event-inbox consumption receipt', () => {
+  it('delivers a human event while the pane is busy and ACKs only on its queued-command receipt', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
+    tempDirs.push(projectDir);
+    const transcript = path.join(projectDir, 'session.jsonl');
+    fs.writeFileSync(transcript, '');
+
+    await deliverClaudeEventWithReceipt({
+      readScreen: () => '✢ Hatching…\n  esc to interrupt\n❯ ',
+      bypassIdleGate: true,
+      projectDir,
+      eventId: '1784',
+      idleTimeoutMs: 5,
+      receiptTimeoutMs: 50,
+      pollMs: 1,
+      submit: async () => {
+        fs.appendFileSync(transcript, `${JSON.stringify({
+          type: 'attachment',
+          attachment: { type: 'queued_command', prompt: '[Event Inbox] New buzz event.\nid: 1784\n' },
+        })}\n`);
+      },
+    });
+  });
+
   it('delivers without a tmux screen while still requiring a transcript receipt', async () => {
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
     tempDirs.push(projectDir);

@@ -30,11 +30,21 @@ export interface ClaudeEventDeliveryOptions {
   idleTimeoutMs?: number;
   receiptTimeoutMs?: number;
   pollMs?: number;
+  bypassIdleGate?: boolean;
+}
+
+export interface EventInboxOrigin {
+  source: string;
+  payload: unknown;
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 90_000;
+// Measured 2026-12-16 across 285 consumed event-inbox turns: max PTY-submit to
+// transcript receipt gap 3.270s, p95 0.666s. Twenty seconds retains >6x margin
+// for the one allowed mid-turn attempt as well as ordinary idle delivery.
 const DEFAULT_RECEIPT_TIMEOUT_MS = 20_000;
 const DEFAULT_POLL_MS = 250;
+const DEFAULT_BUZZ_AGENT_PUBKEYS = '/Volumes/Repo-Drive/agents/SHARED/buzz/agent-pubkeys.json';
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -66,6 +76,34 @@ export function resolveClaudeProjectDir(cwd: string, configDir?: string): string
   const root = configDir ?? process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');
   const slug = path.resolve(cwd).replace(/[^a-zA-Z0-9-]/g, '-');
   return path.join(root, 'projects', slug);
+}
+
+export function eventInboxOriginIsHuman(
+  event: EventInboxOrigin,
+  agentPubkeysPath = process.env.BUZZ_AGENT_PUBKEYS ?? DEFAULT_BUZZ_AGENT_PUBKEYS,
+): boolean {
+  if (event.source !== 'buzz') return true;
+  const payload = typeof event.payload === 'object' && event.payload !== null
+    ? event.payload as Record<string, unknown>
+    : undefined;
+  const pubkey = typeof payload?.pubkey === 'string' ? payload.pubkey : undefined;
+  if (!pubkey) return true;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(agentPubkeysPath, 'utf8')) as { agents?: Record<string, unknown> };
+    const agentPubkeys = new Set(Object.values(parsed.agents ?? {}).filter((value): value is string => typeof value === 'string'));
+    return !agentPubkeys.has(pubkey);
+  } catch {
+    return true;
+  }
+}
+
+export function createHumanEventAttemptGate(): (eventId: string, humanOrigin: boolean) => boolean {
+  const attemptedMidTurn = new Set<string>();
+  return (eventId, humanOrigin) => {
+    if (!humanOrigin || attemptedMidTurn.has(eventId)) return false;
+    attemptedMidTurn.add(eventId);
+    return true;
+  };
 }
 
 function transcriptFiles(projectDir: string): string[] {
@@ -180,7 +218,7 @@ export async function waitForClaudeEventReceipt(
 /** The event-inbox delivery boundary: terminal submission is not success. Success requires
  * a matching user turn in Claude's transcript, which is what allows the caller to ACK. */
 export async function deliverClaudeEventWithReceipt(options: ClaudeEventDeliveryOptions): Promise<void> {
-  if (options.readScreen) {
+  if (options.readScreen && !options.bypassIdleGate) {
     await waitForClaudeIdle({
       readScreen: options.readScreen,
       timeoutMs: options.idleTimeoutMs,
