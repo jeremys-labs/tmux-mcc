@@ -100,19 +100,37 @@ function contentTexts(content: unknown): string[] {
   });
 }
 
-function isEventInboxUserTurn(line: string, eventId: string): boolean {
+function eventInboxTexts(record: Record<string, unknown>): string[] {
+  if (record.type === 'user') {
+    const message = record.message;
+    if (typeof message !== 'object' || message === null) return [];
+    const typedMessage = message as Record<string, unknown>;
+    if (typedMessage.role !== 'user') return [];
+    return contentTexts(typedMessage.content);
+  }
+
+  if (record.type === 'attachment') {
+    const attachment = record.attachment;
+    if (typeof attachment !== 'object' || attachment === null) return [];
+    const typedAttachment = attachment as Record<string, unknown>;
+    return typedAttachment.type === 'queued_command' && typeof typedAttachment.prompt === 'string'
+      ? [typedAttachment.prompt]
+      : [];
+  }
+
+  return [];
+}
+
+function isEventInboxConsumption(line: string, eventId: string): boolean {
   let record: Record<string, unknown>;
   try {
     record = JSON.parse(line) as Record<string, unknown>;
   } catch {
     return false;
   }
-  if (record.type !== 'user') return false;
-  const message = record.message;
-  if (typeof message !== 'object' || message === null) return false;
-  const typedMessage = message as Record<string, unknown>;
-  if (typedMessage.role !== 'user') return false;
-  return contentTexts(typedMessage.content).some((text) =>
+  // Event-inbox prompts are not prefixed with answer context, so the marker is the
+  // first text in both ordinary user turns and consumed queued-command attachments.
+  return eventInboxTexts(record).some((text) =>
     text.startsWith('[Event Inbox]') && new RegExp(`(?:^|\\n)id: ${eventId}(?:\\n|$)`).test(text));
 }
 
@@ -131,7 +149,7 @@ function cursorHasReceipt(cursor: ClaudeTranscriptCursor, eventId: string): bool
     try {
       const buffer = Buffer.alloc(length);
       fs.readSync(fd, buffer, 0, length, offset);
-      if (buffer.toString('utf8').split('\n').some((line) => isEventInboxUserTurn(line, eventId))) {
+      if (buffer.toString('utf8').split('\n').some((line) => isEventInboxConsumption(line, eventId))) {
         return true;
       }
     } finally {
