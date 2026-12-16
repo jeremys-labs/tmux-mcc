@@ -62,6 +62,8 @@ describe('Claude idle detection', () => {
   it('resolves the transcript directory using Claude Code project slugs', () => {
     expect(resolveClaudeProjectDir('/Volumes/Repo-Drive/agents/zara', '/tmp/claude'))
       .toBe('/tmp/claude/projects/-Volumes-Repo-Drive-agents-zara');
+    expect(resolveClaudeProjectDir('agents/zara', '/tmp/claude'))
+      .toBe(path.join('/tmp/claude/projects', path.resolve('agents/zara').replace(/[^a-zA-Z0-9-]/g, '-')));
   });
 });
 
@@ -173,7 +175,7 @@ describe('Claude event-inbox consumption receipt', () => {
       .rejects.toThrow('did not consume event-inbox 178');
   });
 
-  it('accepts a consumed queued-command attachment but not a queue operation', async () => {
+  it('does not accept a queue operation before the queued command is consumed', async () => {
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
     tempDirs.push(projectDir);
     const transcript = path.join(projectDir, 'session.jsonl');
@@ -185,7 +187,10 @@ describe('Claude event-inbox consumption receipt', () => {
       content: '[Event Inbox] New buzz event.\nid: 1784\n',
     })}\n`);
 
-    const receipt = waitForClaudeEventReceipt(cursor, '1784', { timeoutMs: 50, pollMs: 1 });
+    await expect(waitForClaudeEventReceipt(cursor, '1784', { timeoutMs: 5, pollMs: 1 }))
+      .rejects.toThrow('did not consume event-inbox 1784');
+
+    const consumedCursor = snapshotClaudeTranscripts(projectDir);
     fs.appendFileSync(transcript, `${JSON.stringify({
       type: 'attachment',
       attachment: {
@@ -193,7 +198,25 @@ describe('Claude event-inbox consumption receipt', () => {
         prompt: '[Event Inbox] New buzz event.\nid: 1784\n',
       },
     })}\n`);
-    await receipt;
+    await waitForClaudeEventReceipt(consumedCursor, '1784', { timeoutMs: 50, pollMs: 1 });
+  });
+
+  it('does not accept an event quoted inside an answer-context queued command', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
+    tempDirs.push(projectDir);
+    const transcript = path.join(projectDir, 'session.jsonl');
+    fs.writeFileSync(transcript, '');
+    const cursor = snapshotClaudeTranscripts(projectDir);
+    fs.appendFileSync(transcript, `${JSON.stringify({
+      type: 'attachment',
+      attachment: {
+        type: 'queued_command',
+        prompt: '[Answer Context] Prior mail quoted:\n[Event Inbox] New buzz event.\nid: 1784\n',
+      },
+    })}\n`);
+
+    await expect(waitForClaudeEventReceipt(cursor, '1784', { timeoutMs: 5, pollMs: 1 }))
+      .rejects.toThrow('did not consume event-inbox 1784');
   });
 
   it('does not accept event text embedded in a tool result', async () => {

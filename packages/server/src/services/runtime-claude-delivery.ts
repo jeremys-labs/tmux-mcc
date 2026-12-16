@@ -64,7 +64,7 @@ export async function waitForClaudeIdle(options: ClaudeIdleWaitOptions): Promise
 
 export function resolveClaudeProjectDir(cwd: string, configDir?: string): string {
   const root = configDir ?? process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');
-  const slug = cwd.replace(/[^a-zA-Z0-9-]/g, '-');
+  const slug = path.resolve(cwd).replace(/[^a-zA-Z0-9-]/g, '-');
   return path.join(root, 'projects', slug);
 }
 
