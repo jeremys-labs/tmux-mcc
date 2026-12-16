@@ -1,0 +1,196 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+
+export interface ClaudeIdleWaitOptions {
+  readScreen: () => string | null;
+  timeoutMs?: number;
+  pollMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface ClaudeTranscriptCursor {
+  projectDir: string;
+  offsets: Map<string, number>;
+}
+
+export interface ClaudeReceiptWaitOptions {
+  timeoutMs?: number;
+  pollMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface ClaudeEventDeliveryOptions {
+  readScreen?: () => string | null;
+  projectDir: string;
+  eventId: string;
+  submit: () => Promise<void>;
+  idleTimeoutMs?: number;
+  receiptTimeoutMs?: number;
+  pollMs?: number;
+}
+
+const DEFAULT_IDLE_TIMEOUT_MS = 90_000;
+const DEFAULT_RECEIPT_TIMEOUT_MS = 20_000;
+const DEFAULT_POLL_MS = 250;
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Claude shows the composer while working too. It is idle only when the prompt is visible
+ * and the active-turn interrupt affordance is absent. */
+export function claudeScreenIsIdle(screen: string | null): boolean {
+  if (screen === null) return false;
+  const lines = screen.split('\n');
+  const viewportTail = lines.slice(-8);
+  const hasPrompt = viewportTail.some((line) => /^\s*❯(?:\s|$)/u.test(line));
+  return hasPrompt && !viewportTail.some((line) => /esc to interrupt/i.test(line));
+}
+
+export async function waitForClaudeIdle(options: ClaudeIdleWaitOptions): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? defaultSleep;
+  const deadline = now() + timeoutMs;
+
+  for (;;) {
+    if (claudeScreenIsIdle(options.readScreen())) return;
+    if (now() >= deadline) throw new Error(`Claude idle prompt not visible after ${timeoutMs}ms`);
+    await sleep(pollMs);
+  }
+}
+
+export function resolveClaudeProjectDir(cwd: string, configDir?: string): string {
+  const root = configDir ?? process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), '.claude');
+  const slug = path.resolve(cwd).replace(/[^a-zA-Z0-9-]/g, '-');
+  return path.join(root, 'projects', slug);
+}
+
+function transcriptFiles(projectDir: string): string[] {
+  try {
+    return fs.readdirSync(projectDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.jsonl'))
+      .map((entry) => path.join(projectDir, entry.name));
+  } catch {
+    return [];
+  }
+}
+
+export function snapshotClaudeTranscripts(projectDir: string): ClaudeTranscriptCursor {
+  const offsets = new Map<string, number>();
+  for (const file of transcriptFiles(projectDir)) {
+    try {
+      offsets.set(file, fs.statSync(file).size);
+    } catch {
+      // A session can rotate between listing and stat. A new file is read from byte zero later.
+    }
+  }
+  return { projectDir, offsets };
+}
+
+function contentTexts(content: unknown): string[] {
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((part) => {
+    if (typeof part !== 'object' || part === null) return [];
+    const record = part as Record<string, unknown>;
+    return record.type === 'text' && typeof record.text === 'string' ? [record.text] : [];
+  });
+}
+
+function eventInboxTexts(record: Record<string, unknown>): string[] {
+  if (record.type === 'user') {
+    const message = record.message;
+    if (typeof message !== 'object' || message === null) return [];
+    const typedMessage = message as Record<string, unknown>;
+    if (typedMessage.role !== 'user') return [];
+    return contentTexts(typedMessage.content);
+  }
+
+  if (record.type === 'attachment') {
+    const attachment = record.attachment;
+    if (typeof attachment !== 'object' || attachment === null) return [];
+    const typedAttachment = attachment as Record<string, unknown>;
+    return typedAttachment.type === 'queued_command' && typeof typedAttachment.prompt === 'string'
+      ? [typedAttachment.prompt]
+      : [];
+  }
+
+  return [];
+}
+
+function isEventInboxConsumption(line: string, eventId: string): boolean {
+  let record: Record<string, unknown>;
+  try {
+    record = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  // Event-inbox prompts are not prefixed with answer context, so the marker is the
+  // first text in both ordinary user turns and consumed queued-command attachments.
+  return eventInboxTexts(record).some((text) =>
+    text.startsWith('[Event Inbox]') && new RegExp(`(?:^|\\n)id: ${eventId}(?:\\n|$)`).test(text));
+}
+
+function cursorHasReceipt(cursor: ClaudeTranscriptCursor, eventId: string): boolean {
+  for (const file of transcriptFiles(cursor.projectDir)) {
+    const offset = cursor.offsets.get(file) ?? 0;
+    let size: number;
+    try {
+      size = fs.statSync(file).size;
+    } catch {
+      continue;
+    }
+    if (size <= offset) continue;
+    const length = size - offset;
+    const fd = fs.openSync(file, 'r');
+    try {
+      const buffer = Buffer.alloc(length);
+      fs.readSync(fd, buffer, 0, length, offset);
+      if (buffer.toString('utf8').split('\n').some((line) => isEventInboxConsumption(line, eventId))) {
+        return true;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  return false;
+}
+
+export async function waitForClaudeEventReceipt(
+  cursor: ClaudeTranscriptCursor,
+  eventId: string,
+  options: ClaudeReceiptWaitOptions = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_RECEIPT_TIMEOUT_MS;
+  const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? defaultSleep;
+  const deadline = now() + timeoutMs;
+
+  for (;;) {
+    if (cursorHasReceipt(cursor, eventId)) return;
+    if (now() >= deadline) throw new Error(`Claude transcript did not consume event-inbox ${eventId} after ${timeoutMs}ms`);
+    await sleep(pollMs);
+  }
+}
+
+/** The event-inbox delivery boundary: terminal submission is not success. Success requires
+ * a matching user turn in Claude's transcript, which is what allows the caller to ACK. */
+export async function deliverClaudeEventWithReceipt(options: ClaudeEventDeliveryOptions): Promise<void> {
+  if (options.readScreen) {
+    await waitForClaudeIdle({
+      readScreen: options.readScreen,
+      timeoutMs: options.idleTimeoutMs,
+      pollMs: options.pollMs,
+    });
+  }
+  const cursor = snapshotClaudeTranscripts(options.projectDir);
+  await options.submit();
+  await waitForClaudeEventReceipt(cursor, options.eventId, {
+    timeoutMs: options.receiptTimeoutMs,
+    pollMs: options.pollMs,
+  });
+}
