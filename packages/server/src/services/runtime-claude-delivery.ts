@@ -31,11 +31,22 @@ export interface ClaudeEventDeliveryOptions {
   receiptTimeoutMs?: number;
   pollMs?: number;
   bypassIdleGate?: boolean;
+  receiptCursor?: ClaudeTranscriptCursor;
 }
 
 export interface EventInboxOrigin {
   source: string;
   payload: unknown;
+}
+
+export type ClaudeDeliverySource = 'discord' | 'bluebubbles' | 'handoff' | 'agent-mail' | 'scheduler' | 'event-inbox';
+
+export interface ClaudeIdleGatePolicyInput {
+  source: ClaudeDeliverySource;
+  eventId?: string;
+  event?: EventInboxOrigin;
+  attemptHumanEventMidTurn?: (eventId: string, humanOrigin: boolean) => boolean;
+  agentPubkeysPath?: string;
 }
 
 const DEFAULT_IDLE_TIMEOUT_MS = 90_000;
@@ -45,6 +56,7 @@ const DEFAULT_IDLE_TIMEOUT_MS = 90_000;
 const DEFAULT_RECEIPT_TIMEOUT_MS = 20_000;
 const DEFAULT_POLL_MS = 250;
 const DEFAULT_BUZZ_AGENT_PUBKEYS = '/Volumes/Repo-Drive/agents/SHARED/buzz/agent-pubkeys.json';
+const KNOWN_MACHINE_EVENT_SOURCES = new Set(['github', 'home_assistant']);
 
 const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -82,6 +94,7 @@ export function eventInboxOriginIsHuman(
   event: EventInboxOrigin,
   agentPubkeysPath = process.env.BUZZ_AGENT_PUBKEYS ?? DEFAULT_BUZZ_AGENT_PUBKEYS,
 ): boolean {
+  if (KNOWN_MACHINE_EVENT_SOURCES.has(event.source)) return false;
   if (event.source !== 'buzz') return true;
   const payload = typeof event.payload === 'object' && event.payload !== null
     ? event.payload as Record<string, unknown>
@@ -95,6 +108,16 @@ export function eventInboxOriginIsHuman(
   } catch {
     return true;
   }
+}
+
+export function claudeIdleGatePolicy(input: ClaudeIdleGatePolicyInput): boolean {
+  if (input.source === 'discord' || input.source === 'bluebubbles') return true;
+  if (input.source !== 'event-inbox') return false;
+  if (!input.eventId || !input.event || !input.attemptHumanEventMidTurn) return false;
+  return input.attemptHumanEventMidTurn(
+    input.eventId,
+    eventInboxOriginIsHuman(input.event, input.agentPubkeysPath),
+  );
 }
 
 export function createHumanEventAttemptGate(): (eventId: string, humanOrigin: boolean) => boolean {
@@ -172,7 +195,7 @@ function isEventInboxConsumption(line: string, eventId: string): boolean {
     text.startsWith('[Event Inbox]') && new RegExp(`(?:^|\\n)id: ${eventId}(?:\\n|$)`).test(text));
 }
 
-function cursorHasReceipt(cursor: ClaudeTranscriptCursor, eventId: string): boolean {
+export function claudeTranscriptHasEventReceipt(cursor: ClaudeTranscriptCursor, eventId: string): boolean {
   for (const file of transcriptFiles(cursor.projectDir)) {
     const offset = cursor.offsets.get(file) ?? 0;
     let size: number;
@@ -209,7 +232,7 @@ export async function waitForClaudeEventReceipt(
   const deadline = now() + timeoutMs;
 
   for (;;) {
-    if (cursorHasReceipt(cursor, eventId)) return;
+    if (claudeTranscriptHasEventReceipt(cursor, eventId)) return;
     if (now() >= deadline) throw new Error(`Claude transcript did not consume event-inbox ${eventId} after ${timeoutMs}ms`);
     await sleep(pollMs);
   }
@@ -218,6 +241,8 @@ export async function waitForClaudeEventReceipt(
 /** The event-inbox delivery boundary: terminal submission is not success. Success requires
  * a matching user turn in Claude's transcript, which is what allows the caller to ACK. */
 export async function deliverClaudeEventWithReceipt(options: ClaudeEventDeliveryOptions): Promise<void> {
+  const cursor = options.receiptCursor ?? snapshotClaudeTranscripts(options.projectDir);
+  if (claudeTranscriptHasEventReceipt(cursor, options.eventId)) return;
   if (options.readScreen && !options.bypassIdleGate) {
     await waitForClaudeIdle({
       readScreen: options.readScreen,
@@ -225,7 +250,7 @@ export async function deliverClaudeEventWithReceipt(options: ClaudeEventDelivery
       pollMs: options.pollMs,
     });
   }
-  const cursor = snapshotClaudeTranscripts(options.projectDir);
+  if (claudeTranscriptHasEventReceipt(cursor, options.eventId)) return;
   await options.submit();
   await waitForClaudeEventReceipt(cursor, options.eventId, {
     timeoutMs: options.receiptTimeoutMs,
