@@ -25,8 +25,13 @@ import { createRuntimeTaskQueue } from './services/runtime-task-queue.js';
 import { parseRuntimeWrapperArgs } from './services/runtime-wrapper-args.js';
 import {
   claudeScreenIsIdle,
+  claudeIdleGatePolicy,
+  createHumanEventAttemptGate,
   deliverClaudeEventWithReceipt,
+  eventInboxOriginIsHuman,
   resolveClaudeProjectDir,
+  snapshotClaudeTranscripts,
+  type ClaudeTranscriptCursor,
   waitForClaudeIdle,
 } from './services/runtime-claude-delivery.js';
 
@@ -156,6 +161,12 @@ const claudeSubmitOptions = {
 const claudeProjectDir = resolveClaudeProjectDir(cwd);
 const claudeIdleTimeoutMs = Number(process.env.CLAUDE_WRAPPER_IDLE_TIMEOUT_MS ?? '90000');
 const claudeReceiptTimeoutMs = Number(process.env.CLAUDE_WRAPPER_RECEIPT_TIMEOUT_MS ?? '20000');
+const shouldAttemptHumanEventMidTurn = createHumanEventAttemptGate();
+const humanEventReceiptCursors = new Map<string, ClaudeTranscriptCursor>();
+
+logRuntime(
+  `idle gate: ${readRenderedScreen ? 'on' : 'off, no TMUX_PANE'}; human mid-turn exemption: on, one attempt then idle-gated retry`,
+);
 
 async function waitForIdlePrompt(): Promise<void> {
   if (!readRenderedScreen) return;
@@ -174,11 +185,15 @@ async function submitClaudePromptAtIdle(prompt: string): Promise<void> {
   });
 }
 
-async function deliverClaudePrompt(prompt: string, onBeforeSubmit: () => void): Promise<void> {
-  await waitForIdlePrompt();
+async function deliverClaudePrompt(
+  prompt: string,
+  onBeforeSubmit: () => void | Promise<void>,
+  options: { bypassIdleGate?: boolean } = {},
+): Promise<void> {
+  if (!options.bypassIdleGate) await waitForIdlePrompt();
   await stdinGate.run(async () => {
-    assertStillIdle();
-    onBeforeSubmit();
+    if (!options.bypassIdleGate) assertStillIdle();
+    await onBeforeSubmit();
     await submitClaudePromptAtIdle(prompt);
   });
 }
@@ -187,6 +202,8 @@ async function submitClaudeEventPrompt(
   prompt: string,
   eventId: string,
   onBeforeSubmit: () => void,
+  bypassIdleGate = false,
+  receiptCursor?: ClaudeTranscriptCursor,
 ): Promise<void> {
   await deliverClaudeEventWithReceipt({
     ...(readRenderedScreen ? { readScreen: readRenderedScreen } : {}),
@@ -194,8 +211,10 @@ async function submitClaudeEventPrompt(
     eventId,
     idleTimeoutMs: claudeIdleTimeoutMs,
     receiptTimeoutMs: claudeReceiptTimeoutMs,
+    bypassIdleGate,
+    ...(receiptCursor ? { receiptCursor } : {}),
     submit: () => stdinGate.run(async () => {
-      assertStillIdle();
+      if (!bypassIdleGate) assertStillIdle();
       onBeforeSubmit();
       await submitClaudePromptAtIdle(prompt);
     }),
@@ -213,7 +232,11 @@ const pollers = startRuntimeInboxPollers({
     workspace: cwd,
     submitHandoff: async (prompt) => {
       await new Promise((resolve) => setTimeout(resolve, handoffSubmitDelayMs));
-      await deliverClaudePrompt(prompt, () => logRuntime(formatInjectionLog('handoff', undefined, prompt)));
+      await deliverClaudePrompt(
+        prompt,
+        () => logRuntime(formatInjectionLog('handoff', undefined, prompt)),
+        { bypassIdleGate: claudeIdleGatePolicy({ source: 'handoff' }) },
+      );
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),
         source: 'handoff',
@@ -223,7 +246,11 @@ const pollers = startRuntimeInboxPollers({
   },
   blueBubbles: {
     submitPrompt: async (prompt, entry) => {
-      await deliverClaudePrompt(prompt, () => logRuntime(formatInjectionLog('bluebubbles', entry.id, prompt)));
+      await deliverClaudePrompt(
+        prompt,
+        () => logRuntime(formatInjectionLog('bluebubbles', entry.id, prompt)),
+        { bypassIdleGate: claudeIdleGatePolicy({ source: 'bluebubbles' }) },
+      );
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),
         source: 'bluebubbles',
@@ -233,9 +260,7 @@ const pollers = startRuntimeInboxPollers({
   },
   discord: {
     submitPrompt: async (prompt, entry) => {
-      await waitForIdlePrompt();
-      await stdinGate.run(async () => {
-        assertStillIdle();
+      await deliverClaudePrompt(prompt, async () => {
         const switchResult = detectModelSwitch(entry.content);
         if (switchResult.matched && switchResult.model) {
           logRuntime(`model switch requested via discord ${entry.id}: /model ${switchResult.model}`);
@@ -247,19 +272,22 @@ const pollers = startRuntimeInboxPollers({
           await injectModelSwitch(term, switchResult.model);
         }
         logRuntime(formatInjectionLog('discord', entry.id, prompt));
-        await submitClaudePromptAtIdle(prompt);
         appendInjectionJournalEntry(contentRoot, agentKey, {
           ts: new Date().toISOString(),
           source: 'discord',
           promptLength: prompt.length,
         });
-      });
+      }, { bypassIdleGate: claudeIdleGatePolicy({ source: 'discord' }) });
     },
   },
   agentMail: {
     mailStore: store,
     submitPrompt: async (prompt, message) => {
-      await deliverClaudePrompt(prompt, () => logRuntime(formatInjectionLog('mail', message.id, prompt)));
+      await deliverClaudePrompt(
+        prompt,
+        () => logRuntime(formatInjectionLog('mail', message.id, prompt)),
+        { bypassIdleGate: claudeIdleGatePolicy({ source: 'agent-mail' }) },
+      );
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),
         source: 'agent-mail',
@@ -270,11 +298,29 @@ const pollers = startRuntimeInboxPollers({
   eventInbox: {
     eventInbox,
     submitPrompt: async (prompt, event) => {
+      const eventId = String(event.id);
+      const humanOrigin = eventInboxOriginIsHuman(event);
+      const bypassIdleGate = claudeIdleGatePolicy({
+        source: 'event-inbox',
+        eventId,
+        event,
+        attemptHumanEventMidTurn: shouldAttemptHumanEventMidTurn,
+      });
+      const receiptCursor = humanOrigin
+        ? humanEventReceiptCursors.get(eventId) ?? snapshotClaudeTranscripts(claudeProjectDir)
+        : undefined;
+      if (receiptCursor) humanEventReceiptCursors.set(eventId, receiptCursor);
+      logRuntime(
+        `event-inbox ${event.id} delivery attempt=${bypassIdleGate ? 'mid-turn' : 'idle-gated'} origin=${humanOrigin ? 'human-or-unknown' : 'fleet-agent'}`,
+      );
       await submitClaudeEventPrompt(
         prompt,
-        String(event.id),
+        eventId,
         () => logRuntime(formatInjectionLog('event-inbox', event.id, prompt)),
+        bypassIdleGate,
+        receiptCursor,
       );
+      humanEventReceiptCursors.delete(eventId);
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),
         source: 'event-inbox',

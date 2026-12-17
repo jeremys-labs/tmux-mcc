@@ -7,7 +7,10 @@ import { deliverRuntimeEventInbox } from './runtime-event-inbox.js';
 import { createRuntimeEventEmitter } from './runtime-events.js';
 import {
   claudeScreenIsIdle,
+  claudeIdleGatePolicy,
+  createHumanEventAttemptGate,
   deliverClaudeEventWithReceipt,
+  eventInboxOriginIsHuman,
   resolveClaudeProjectDir,
   snapshotClaudeTranscripts,
   waitForClaudeEventReceipt,
@@ -67,7 +70,146 @@ describe('Claude idle detection', () => {
   });
 });
 
+describe('Claude human-origin delivery policy', () => {
+  it('fails open for unknown origins and recognizes pinned fleet-agent Buzz keys', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buzz-pubkeys-'));
+    tempDirs.push(dir);
+    const pins = path.join(dir, 'agent-pubkeys.json');
+    fs.writeFileSync(pins, JSON.stringify({ agents: { isla: 'agent-key' } }));
+
+    expect(eventInboxOriginIsHuman({ source: 'buzz', payload: { pubkey: 'agent-key' } }, pins)).toBe(false);
+    expect(eventInboxOriginIsHuman({ source: 'buzz', payload: { pubkey: 'human-key' } }, pins)).toBe(true);
+    expect(eventInboxOriginIsHuman({ source: 'buzz', payload: {} }, pins)).toBe(true);
+    expect(eventInboxOriginIsHuman({ source: 'unknown', payload: null }, pins)).toBe(true);
+    expect(eventInboxOriginIsHuman({ source: 'github', payload: null }, pins)).toBe(false);
+    expect(eventInboxOriginIsHuman({ source: 'home_assistant', payload: null }, pins)).toBe(false);
+    expect(eventInboxOriginIsHuman({ source: 'buzz', payload: { pubkey: 'agent-key' } }, `${pins}.missing`)).toBe(true);
+  });
+
+  it('centralizes idle-gate policy for every wrapper source', () => {
+    const attempt = createHumanEventAttemptGate();
+    expect(claudeIdleGatePolicy({ source: 'discord' })).toBe(true);
+    expect(claudeIdleGatePolicy({ source: 'bluebubbles' })).toBe(true);
+    expect(claudeIdleGatePolicy({ source: 'handoff' })).toBe(false);
+    expect(claudeIdleGatePolicy({ source: 'agent-mail' })).toBe(false);
+    expect(claudeIdleGatePolicy({ source: 'scheduler' })).toBe(false);
+    expect(claudeIdleGatePolicy({
+      source: 'event-inbox', eventId: '1', event: { source: 'github', payload: {} },
+      attemptHumanEventMidTurn: attempt,
+    })).toBe(false);
+    expect(claudeIdleGatePolicy({
+      source: 'event-inbox', eventId: '2', event: { source: 'unknown', payload: {} },
+      attemptHumanEventMidTurn: attempt,
+    })).toBe(true);
+    expect(claudeIdleGatePolicy({
+      source: 'event-inbox', eventId: '2', event: { source: 'unknown', payload: {} },
+      attemptHumanEventMidTurn: attempt,
+    })).toBe(false);
+  });
+
+  it('wires every wrapper source through the centralized policy', () => {
+    const wrapper = fs.readFileSync(path.resolve(__dirname, '../claude-wrapper.ts'), 'utf8');
+    for (const source of ['discord', 'bluebubbles', 'handoff', 'agent-mail']) {
+      const call = new RegExp(`bypassIdleGate: claudeIdleGatePolicy\\(\\{ source: '${source}' \\}\\)`, 'g');
+      expect(wrapper.match(call)).toHaveLength(1);
+    }
+    expect(wrapper.match(/const bypassIdleGate = claudeIdleGatePolicy\(\{[\s\S]*?source: 'event-inbox',[\s\S]*?\}\);/g))
+      .toHaveLength(1);
+    expect(wrapper.match(/formatInjectionLog\('event-inbox', event\.id, prompt\)\),\s*bypassIdleGate,\s*receiptCursor,\s*\);/g))
+      .toHaveLength(1);
+    expect(wrapper.match(/deliverClaudeEventWithReceipt\(\{[\s\S]*?bypassIdleGate,\s*\.\.\.\(receiptCursor \? \{ receiptCursor \} : \{\}\),/g))
+      .toHaveLength(1);
+    expect(wrapper).not.toMatch(/bypassIdleGate:\s*(?:true|false)/);
+    expect(wrapper).toContain('humanEventReceiptCursors.get(eventId) ?? snapshotClaudeTranscripts(claudeProjectDir)');
+  });
+
+  it('allows one human mid-turn attempt, then forces retries through the idle gate', () => {
+    const bypass = createHumanEventAttemptGate();
+    expect(bypass('1784', true)).toBe(true);
+    expect(bypass('1784', true)).toBe(false);
+    expect(bypass('1785', true)).toBe(true);
+    expect(bypass('1786', false)).toBe(false);
+  });
+});
+
 describe('Claude event-inbox consumption receipt', () => {
+  it('reuses the first cursor so a late receipt prevents retry submission', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
+    tempDirs.push(projectDir);
+    const transcript = path.join(projectDir, 'session.jsonl');
+    fs.writeFileSync(transcript, '');
+    const cursor = snapshotClaudeTranscripts(projectDir);
+    const submit = vi.fn(async () => undefined);
+
+    await expect(deliverClaudeEventWithReceipt({
+      projectDir, eventId: '1784', bypassIdleGate: true, receiptCursor: cursor,
+      receiptTimeoutMs: 5, pollMs: 1, submit,
+    })).rejects.toThrow('did not consume event-inbox 1784');
+    fs.appendFileSync(transcript, `${JSON.stringify({
+      type: 'user', message: { role: 'user', content: '[Event Inbox] Late event.\nid: 1784\n' },
+    })}\n`);
+
+    await deliverClaudeEventWithReceipt({
+      readScreen: () => '✢ Busy\n  esc to interrupt\n❯ ',
+      projectDir, eventId: '1784', receiptCursor: cursor,
+      idleTimeoutMs: 5, receiptTimeoutMs: 5, pollMs: 1, submit,
+    });
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
+  it('checks the retained cursor after the idle wait before retry submission', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
+    tempDirs.push(projectDir);
+    const transcript = path.join(projectDir, 'session.jsonl');
+    fs.writeFileSync(transcript, '');
+    const cursor = snapshotClaudeTranscripts(projectDir);
+    const submit = vi.fn(async () => undefined);
+
+    await expect(deliverClaudeEventWithReceipt({
+      projectDir, eventId: '1784', bypassIdleGate: true, receiptCursor: cursor,
+      receiptTimeoutMs: 5, pollMs: 1, submit,
+    })).rejects.toThrow('did not consume event-inbox 1784');
+
+    let screenReads = 0;
+    await deliverClaudeEventWithReceipt({
+      readScreen: () => {
+        screenReads += 1;
+        if (screenReads === 1) return '✢ Busy\n  esc to interrupt\n❯ ';
+        fs.appendFileSync(transcript, `${JSON.stringify({
+          type: 'user', message: { role: 'user', content: '[Event Inbox] Late event.\nid: 1784\n' },
+        })}\n`);
+        return '✻ Done\n────────\n❯ ';
+      },
+      projectDir, eventId: '1784', receiptCursor: cursor,
+      idleTimeoutMs: 50, receiptTimeoutMs: 5, pollMs: 1, submit,
+    });
+
+    expect(screenReads).toBeGreaterThanOrEqual(2);
+    expect(submit).toHaveBeenCalledOnce();
+  });
+  it('delivers a human event while the pane is busy and ACKs only on its queued-command receipt', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
+    tempDirs.push(projectDir);
+    const transcript = path.join(projectDir, 'session.jsonl');
+    fs.writeFileSync(transcript, '');
+
+    await deliverClaudeEventWithReceipt({
+      readScreen: () => '✢ Hatching…\n  esc to interrupt\n❯ ',
+      bypassIdleGate: true,
+      projectDir,
+      eventId: '1784',
+      idleTimeoutMs: 5,
+      receiptTimeoutMs: 50,
+      pollMs: 1,
+      submit: async () => {
+        fs.appendFileSync(transcript, `${JSON.stringify({
+          type: 'attachment',
+          attachment: { type: 'queued_command', prompt: '[Event Inbox] New buzz event.\nid: 1784\n' },
+        })}\n`);
+      },
+    });
+  });
+
   it('delivers without a tmux screen while still requiring a transcript receipt', async () => {
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-receipt-'));
     tempDirs.push(projectDir);
