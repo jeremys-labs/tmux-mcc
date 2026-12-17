@@ -115,9 +115,12 @@ describe('Claude human-origin delivery policy', () => {
     }
     expect(wrapper.match(/const bypassIdleGate = claudeIdleGatePolicy\(\{[\s\S]*?source: 'event-inbox',[\s\S]*?\}\);/g))
       .toHaveLength(1);
+    expect(wrapper.match(/formatInjectionLog\('event-inbox', event\.id, prompt\)\),\s*bypassIdleGate,\s*receiptCursor,\s*\);/g))
+      .toHaveLength(1);
+    expect(wrapper.match(/deliverClaudeEventWithReceipt\(\{[\s\S]*?bypassIdleGate,\s*\.\.\.\(receiptCursor \? \{ receiptCursor \} : \{\}\),/g))
+      .toHaveLength(1);
     expect(wrapper).not.toMatch(/bypassIdleGate:\s*(?:true|false)/);
     expect(wrapper).toContain('humanEventReceiptCursors.get(eventId) ?? snapshotClaudeTranscripts(claudeProjectDir)');
-    expect(wrapper).toContain('receiptCursor,');
   });
 
   it('allows one human mid-turn attempt, then forces retries through the idle gate', () => {
