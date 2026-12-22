@@ -34,9 +34,10 @@ describe('createCodexDeliveryAudit', () => {
     expect(onStranded).not.toHaveBeenCalled();
   });
 
-  it('stranded (Eli 05:18Z): one Enter after 5 min, a report after 10, then forgotten', async () => {
+  it('stranded (Eli 05:18Z, idle throughout): one Enter after 5 min idle, a report after 10, then forgotten', async () => {
     const { audit, pressEnter, onStranded, advance } = setup();
     audit.track('p', 0, 'event-inbox', '2426');
+    await audit.check(); // first idle observation starts the clock
     advance(4 * MIN);
     await audit.check();
     expect(pressEnter).not.toHaveBeenCalled();
@@ -53,17 +54,67 @@ describe('createCodexDeliveryAudit', () => {
     expect(audit.size()).toBe(0);
   });
 
-  it('never presses Enter while busy, or into a composer that does not visibly hold the prompt', async () => {
-    for (const overrides of [{ isIdle: async () => false }, { composerHolds: () => false }]) {
-      const { audit, pressEnter, onStranded, advance } = setup(overrides);
-      audit.track('p', 0, 'mail', 'm1');
-      advance(6 * MIN);
+  it('queued behind a 30-minute turn, recorded when it ends: zero Enters, zero alerts (isla, PR #60)', async () => {
+    let busy = true;
+    let seen = false;
+    const { audit, pressEnter, onStranded, advance } = setup({ isIdle: () => !busy, recorded: () => seen });
+    audit.track('p', 0, 'mail', 'm1');
+    for (let i = 0; i < 30; i += 1) {
+      advance(MIN);
       await audit.check();
-      expect(pressEnter).not.toHaveBeenCalled();
-      advance(5 * MIN);
-      await audit.check();
-      expect(onStranded).toHaveBeenCalledTimes(1);
     }
+    busy = false;
+    seen = true; // the turn ended and codex recorded the queued prompt
+    advance(MIN);
+    await audit.check();
+    expect(pressEnter).not.toHaveBeenCalled();
+    expect(onStranded).not.toHaveBeenCalled();
+    expect(audit.size()).toBe(0);
+  });
+
+  it('busy time does not count toward the idle clocks: a busy spell resets them', async () => {
+    let busy = false;
+    const { audit, pressEnter, onStranded, advance } = setup({ isIdle: () => !busy, composerHolds: () => false });
+    audit.track('p', 0, 'mail', 'm1');
+    await audit.check();
+    advance(9 * MIN);
+    await audit.check(); // 9 min idle
+    busy = true;
+    advance(20 * MIN);
+    await audit.check(); // a 20-min turn
+    busy = false;
+    advance(MIN);
+    await audit.check(); // clock restarts here
+    advance(9 * MIN);
+    await audit.check();
+    expect(onStranded).not.toHaveBeenCalled();
+    advance(MIN);
+    await audit.check();
+    expect(onStranded).toHaveBeenCalledTimes(1);
+    expect(pressEnter).not.toHaveBeenCalled();
+  });
+
+  it('a readiness gate stuck on busy cannot silence it forever: reported at the age bound', async () => {
+    const { audit, onStranded, advance } = setup({ isIdle: () => false, maxAgeMs: 180 * MIN });
+    audit.track('p', 0, 'mail', 'm1');
+    advance(179 * MIN);
+    await audit.check();
+    expect(onStranded).not.toHaveBeenCalled();
+    advance(MIN);
+    await audit.check();
+    expect(onStranded).toHaveBeenCalledTimes(1);
+  });
+
+  it('never presses Enter into a composer that does not visibly hold the prompt', async () => {
+    const { audit, pressEnter, onStranded, advance } = setup({ composerHolds: () => false });
+    audit.track('p', 0, 'mail', 'm1');
+    await audit.check();
+    advance(6 * MIN);
+    await audit.check();
+    expect(pressEnter).not.toHaveBeenCalled();
+    advance(5 * MIN);
+    await audit.check();
+    expect(onStranded).toHaveBeenCalledTimes(1);
   });
 
   it('stops tracking when the transcript becomes unavailable', async () => {
@@ -76,10 +127,14 @@ describe('createCodexDeliveryAudit', () => {
   });
 
   it('a report that throws does not break the audit', async () => {
-    const { audit, advance } = setup({ onStranded: () => { throw new Error('mail down'); } });
+    const onStranded = vi.fn(() => { throw new Error('mail down'); });
+    const { audit, advance } = setup({ onStranded });
     audit.track('p', 0, 'mail', 'm1');
+    await audit.check();
     advance(11 * MIN);
     await expect(audit.check()).resolves.toBeUndefined();
+    expect(onStranded).toHaveBeenCalledTimes(1);
+    expect(audit.size()).toBe(0);
   });
 
   it('is bounded', () => {
