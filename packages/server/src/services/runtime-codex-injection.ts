@@ -16,10 +16,25 @@ export class CodexInjectionDeferredError extends Error {
   }
 }
 
+/**
+ * Codex refused the turn on its usage limit, or a hold from an earlier refusal is still on.
+ * A deferral like the one above (not acked, redelivered), but it never spends the retry
+ * budget: injecting "without confirmation" into an exhausted limit only loses the message.
+ */
+export class CodexUsageLimitedError extends CodexInjectionDeferredError {
+  constructor(label: string, id: string) {
+    super(label, id, 0);
+    this.message = `codex usage limit: ${label} ${id} held for redelivery after the reset`;
+    this.name = 'CodexUsageLimitedError';
+  }
+}
+
 export interface CodexInjectionGateOptions {
   /** Resolves 'idle' when the codex TUI is ready to receive input, 'timeout' otherwise. */
   waitForWindow: () => Promise<'idle' | 'timeout'>;
-  submit: (prompt: string) => Promise<void>;
+  submit: (prompt: string, id: string, label: string) => Promise<void>;
+  /** True while a usage-limit hold is on: deliver refuses before typing anything. */
+  isHeld?: () => boolean;
   /** Number of times a delivery may be deferred before it is submitted without confirmation. */
   retryBudget: number;
   /** Prevents best-effort injection during startup, before Codex has reached its first prompt. */
@@ -48,8 +63,18 @@ export interface CodexInjectionGateOptions {
   onFault?: (message: string) => void;
 }
 
+export interface CodexDeliverOptions {
+  /**
+   * Never take the "inject without confirmation" path: a closed window always defers, and
+   * neither the retry budget nor the never-ready streak is touched. For redelivery of a
+   * message already lost once — typing it into a busy composer is exactly how Jeremy's
+   * 2026-12-22 Buzz message was stranded (isla, PR #60).
+   */
+  windowRequired?: boolean;
+}
+
 export interface CodexInjectionGate {
-  deliver: (prompt: string, id: string, label: string) => Promise<void>;
+  deliver: (prompt: string, id: string, label: string, opts?: CodexDeliverOptions) => Promise<void>;
 }
 
 export function createCodexInjectionGate(options: CodexInjectionGateOptions): CodexInjectionGate {
@@ -61,9 +86,14 @@ export function createCodexInjectionGate(options: CodexInjectionGateOptions): Co
   let neverReadyStreak = 0;
 
   return {
-    async deliver(prompt, id, label) {
+    async deliver(prompt, id, label, opts) {
+      if (options.isHeld?.()) throw new CodexUsageLimitedError(label, id);
       const window = await waitForWindow();
 
+      if (window === 'timeout' && opts?.windowRequired) {
+        log(`codex readiness wait timed out for ${label} ${id}; window required, deferring (no budget spent)`);
+        throw new CodexInjectionDeferredError(label, id, 0);
+      }
       if (window === 'timeout') {
         const priorDeferrals = deferrals.get(id) ?? 0;
         if (priorDeferrals < retryBudget) {
@@ -102,7 +132,7 @@ export function createCodexInjectionGate(options: CodexInjectionGateOptions): Co
       // the bound is already applied upstream; what this line owed was to stop writing the
       // prompt itself. This is the site the row named -- there were seven.
       log(formatInjectionLog(label, id, prompt));
-      await submit(prompt);
+      await submit(prompt, id, label);
     },
   };
 }

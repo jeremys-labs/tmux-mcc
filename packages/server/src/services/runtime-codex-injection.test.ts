@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createCodexInjectionGate,
   CodexInjectionDeferredError,
+  CodexUsageLimitedError,
 } from './runtime-codex-injection.js';
 
 describe('createCodexInjectionGate', () => {
@@ -15,7 +16,49 @@ describe('createCodexInjectionGate', () => {
 
     await gate.deliver('hello', 'msg-1', 'discord');
 
-    expect(submit).toHaveBeenCalledWith('hello');
+    expect(submit).toHaveBeenCalledWith('hello', 'msg-1', 'discord');
+  });
+
+  it('refuses before waiting or typing while a usage-limit hold is on, without spending the budget', async () => {
+    const submit = vi.fn(async () => {});
+    const waitForWindow = vi.fn(async () => 'timeout' as const);
+    let held = true;
+    const gate = createCodexInjectionGate({ waitForWindow, submit, retryBudget: 1, isHeld: () => held });
+
+    for (let i = 0; i < 5; i += 1) {
+      await expect(gate.deliver('hi', 'msg-1', 'mail')).rejects.toBeInstanceOf(CodexUsageLimitedError);
+    }
+    expect(waitForWindow).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+
+    // Five held refusals did not consume the one-deferral budget: the next timeout defers.
+    held = false;
+    await expect(gate.deliver('hi', 'msg-1', 'mail')).rejects.toBeInstanceOf(CodexInjectionDeferredError);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('windowRequired never takes the without-confirmation path and spends no budget (redelivery, isla PR #60)', async () => {
+    const submit = vi.fn(async () => {});
+    const gate = createCodexInjectionGate({ waitForWindow: async () => 'timeout', submit, retryBudget: 1 });
+    for (let i = 0; i < 10; i += 1) {
+      await expect(gate.deliver('again', 'm1', 'mail', { windowRequired: true })).rejects.toBeInstanceOf(CodexInjectionDeferredError);
+    }
+    expect(submit).not.toHaveBeenCalled();
+    // The same id's ordinary budget is untouched: one normal deferral, then the old fallback.
+    await expect(gate.deliver('again', 'm1', 'mail')).rejects.toBeInstanceOf(CodexInjectionDeferredError);
+    await gate.deliver('again', 'm1', 'mail');
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it('windowRequired still submits when the window opens', async () => {
+    const submit = vi.fn(async () => {});
+    const gate = createCodexInjectionGate({ waitForWindow: async () => 'idle', submit, retryBudget: 1 });
+    await gate.deliver('again', 'm1', 'mail', { windowRequired: true });
+    expect(submit).toHaveBeenCalledWith('again', 'm1', 'mail');
+  });
+
+  it('a usage-limit refusal is a deferral to every poller (not acked, redelivered)', () => {
+    expect(new CodexUsageLimitedError('mail', 'm1')).toBeInstanceOf(CodexInjectionDeferredError);
   });
 
   it('defers (throws, does not submit) while the retry budget remains', async () => {
@@ -44,7 +87,7 @@ describe('createCodexInjectionGate', () => {
     // Third attempt: budget spent, submit anyway rather than lose the message forever.
     await gate.deliver('hi', 'msg-1', 'discord');
     expect(submit).toHaveBeenCalledTimes(1);
-    expect(submit).toHaveBeenCalledWith('hi');
+    expect(submit).toHaveBeenCalledWith('hi', 'msg-1', 'discord');
   });
 
   it('tracks the retry budget per message id', async () => {
@@ -97,7 +140,7 @@ describe('createCodexInjectionGate', () => {
 
     reachedPrompt = true;
     await expect(gate.deliver('startup message', 'm-start', 'mail')).resolves.toBeUndefined();
-    expect(submit).toHaveBeenCalledWith('startup message');
+    expect(submit).toHaveBeenCalledWith('startup message', 'm-start', 'mail');
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { codexPromptLeftComposer } from './codex-composer.js';
+import { codexPromptLeftComposer, codexSubmissionState } from './codex-composer.js';
 
 const PROMPT_TAIL = 'replies). chat_id="1491979880747765810". Reply on Discord, not only the local session.';
 const PROMPT = `[Answer Context] ...long context...\n${PROMPT_TAIL}`;
@@ -82,3 +82,39 @@ describe('codexPromptLeftComposer', () => {
     expect(codexPromptLeftComposer('no composer here', PROMPT)).toBeNull();
   });
 });
+
+describe('codexSubmissionState (transcript first)', () => {
+  // A screen the composer check reads as "submitted": the last `›` line is a menu item, not
+  // our prompt. On 2026-12-22 the screen check said submitted while codex's transcript had
+  // nothing for 8.7 hours.
+  const MENU = [
+    'Approaching rate limits',
+    '› 1. Keep current model',
+    '  2. Keep current model (never show again)',
+    '',
+    '  Press enter to confirm or esc to go back',
+  ].join('\n');
+
+  it('falls back to the composer check when no transcript is available', () => {
+    expect(codexSubmissionState(STUCK, PROMPT, null)).toBe(codexPromptLeftComposer(STUCK, PROMPT));
+    expect(codexSubmissionState(MENU, PROMPT, null)).toBe(true);
+  });
+
+  it('recorded in the transcript is submitted, whatever the screen shows', () => {
+    expect(codexSubmissionState(STUCK, PROMPT, true)).toBe(true);
+  });
+
+  it('not recorded and busy is queued (true); the audit follows it', () => {
+    expect(codexSubmissionState(WORKING, PROMPT, false)).toBe(true);
+  });
+
+  it('not recorded and visibly in the composer: re-send Enter (false)', () => {
+    expect(codexSubmissionState(STUCK, PROMPT, false)).toBe(false);
+  });
+
+  it('not recorded and an unreadable screen: unknown (null), never an Enter into a menu', () => {
+    expect(codexSubmissionState(MENU, PROMPT, false)).toBeNull();
+    expect(codexSubmissionState(null, PROMPT, false)).toBeNull();
+  });
+});
+

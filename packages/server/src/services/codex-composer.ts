@@ -44,3 +44,23 @@ export function codexPromptLeftComposer(screen: string | null | undefined, promp
   if (fingerprint && stripWhitespace(composer).includes(fingerprint)) return false;
   return true;
 }
+
+/**
+ * Submission state when codex's own transcript is available. The rollout outranks the screen:
+ * 2026-12-22 the screen check returned "submitted" for a Buzz prompt that codex did not
+ * receive for 8.7 hours. Enter is re-sent (false) ONLY when the composer visibly holds our
+ * prompt; an unrecognised screen is a popup or a state we cannot read, and an Enter there
+ * could select a menu item, so it returns null and the delivery audit follows it up.
+ * Busy (`esc to interrupt`) is true: codex queues the prompt and records it when the turn ends.
+ */
+export function codexSubmissionState(
+  screen: string | null | undefined,
+  prompt: string,
+  rolloutRecorded: boolean | null,
+): boolean | null {
+  if (rolloutRecorded === null) return codexPromptLeftComposer(screen, prompt);
+  if (rolloutRecorded) return true;
+  if (screen?.includes('esc to interrupt')) return true;
+  if (codexPromptLeftComposer(screen, prompt) === false) return false;
+  return null;
+}
