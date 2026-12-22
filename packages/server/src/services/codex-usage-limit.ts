@@ -13,6 +13,12 @@ const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', '
 export const DEFAULT_UNPARSED_HOLD_MS = 15 * 60_000;
 /** Codex rounds the reset to the minute; do not probe a few seconds early. */
 const RESET_SLACK_MS = 60_000;
+/**
+ * A time-only reset is "tomorrow" only once it is this far in the past. Codex prints the
+ * minute, and the refusal is parsed a few seconds after it was printed, so "try again at
+ * 11:11 PM" read at 23:11:10 still means tonight (Codex review on PR #60).
+ */
+const ROLLOVER_GRACE_MS = 10 * 60_000;
 /** A parsed reset further out than this is treated as a misparse, not a hold. */
 const MAX_PARSED_HOLD_MS = 8 * 24 * 60 * 60_000;
 /**
@@ -45,7 +51,7 @@ export function parseUsageLimitResetAt(message: string, nowMs: number): number |
   if (timeOnly) {
     const now = new Date(nowMs);
     const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), to24h(Number(timeOnly[1]), timeOnly[3]), Number(timeOnly[2]));
-    if (at.getTime() <= nowMs) at.setDate(at.getDate() + 1);
+    if (at.getTime() <= nowMs - ROLLOVER_GRACE_MS) at.setDate(at.getDate() + 1);
     return at.getTime();
   }
   return null;
@@ -83,7 +89,7 @@ export function createCodexUsageLimitHold(options: CodexUsageLimitHoldOptions = 
     hold(message) {
       const t = now();
       const parsed = parseUsageLimitResetAt(message, t);
-      const usable = parsed !== null && parsed > t && parsed - t <= MAX_PARSED_HOLD_MS;
+      const usable = parsed !== null && parsed + RESET_SLACK_MS > t && parsed - t <= MAX_PARSED_HOLD_MS;
       const next = usable ? parsed + RESET_SLACK_MS : t + DEFAULT_UNPARSED_HOLD_MS;
       const starting = untilMs === null;
       untilMs = Math.max(untilMs ?? 0, next);

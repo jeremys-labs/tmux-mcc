@@ -2,27 +2,34 @@ import { describe, expect, it, vi } from 'vitest';
 import { createCodexDeliveryAudit, type CodexDeliveryAuditOptions } from './codex-delivery-audit.js';
 
 const MIN = 60_000;
+const NOT_RECORDED = { recorded: false, usageLimitMessage: null, settled: false };
+const WORKING = { recorded: true, usageLimitMessage: null, settled: true };
+const RECORDED_PENDING = { recorded: true, usageLimitMessage: null, settled: false };
+const REFUSED = { recorded: true, usageLimitMessage: 'try again at 11:11 PM.', settled: true };
+const view = (seen: () => boolean) => () => (seen() ? WORKING : NOT_RECORDED);
 
 function setup(overrides: Partial<CodexDeliveryAuditOptions> = {}) {
   let now = 0;
   const pressEnter = vi.fn(async () => {});
   const onStranded = vi.fn();
+  const onRefused = vi.fn();
   const audit = createCodexDeliveryAudit({
     now: () => now,
-    recorded: () => false,
+    inspect: () => NOT_RECORDED,
     composerHolds: () => true,
     isIdle: () => true,
     pressEnter,
     onStranded,
+    onRefused,
     ...overrides,
   });
-  return { audit, pressEnter, onStranded, advance: (ms: number) => { now += ms; } };
+  return { audit, pressEnter, onStranded, onRefused, advance: (ms: number) => { now += ms; } };
 }
 
 describe('createCodexDeliveryAudit', () => {
   it('a prompt the transcript records later (queued behind a busy turn) drops off silently', async () => {
     let seen = false;
-    const { audit, pressEnter, onStranded, advance } = setup({ recorded: () => seen });
+    const { audit, pressEnter, onStranded, advance } = setup({ inspect: view(() => seen) });
     audit.track('p', 0, 'mail', 'm1');
     advance(2 * MIN);
     await audit.check();
@@ -57,7 +64,7 @@ describe('createCodexDeliveryAudit', () => {
   it('queued behind a 30-minute turn, recorded when it ends: zero Enters, zero alerts (isla, PR #60)', async () => {
     let busy = true;
     let seen = false;
-    const { audit, pressEnter, onStranded, advance } = setup({ isIdle: () => !busy, recorded: () => seen });
+    const { audit, pressEnter, onStranded, advance } = setup({ isIdle: () => !busy, inspect: view(() => seen) });
     audit.track('p', 0, 'mail', 'm1');
     for (let i = 0; i < 30; i += 1) {
       advance(MIN);
@@ -117,8 +124,70 @@ describe('createCodexDeliveryAudit', () => {
     expect(onStranded).toHaveBeenCalledTimes(1);
   });
 
+  it('queued behind a busy turn, then refused on the usage limit: handed back for redelivery, never reported as stranded (Codex P1)', async () => {
+    let state: typeof NOT_RECORDED = NOT_RECORDED;
+    const { audit, onRefused, onStranded, pressEnter, advance } = setup({ isIdle: () => state === NOT_RECORDED ? false : true, inspect: () => state });
+    audit.track('p', 0, 'mail', 'm1');
+    advance(20 * MIN);
+    await audit.check();
+    state = REFUSED;
+    advance(MIN);
+    await audit.check();
+    expect(onRefused).toHaveBeenCalledTimes(1);
+    expect(onRefused).toHaveBeenCalledWith({ prompt: 'p', sinceMs: 0, label: 'mail', id: 'm1' }, REFUSED.usageLimitMessage);
+    expect(onStranded).not.toHaveBeenCalled();
+    expect(pressEnter).not.toHaveBeenCalled();
+    expect(audit.size()).toBe(0);
+  });
+
+  it('a prompt refused after the audit\'s own Enter is handed back too', async () => {
+    let state: typeof NOT_RECORDED = NOT_RECORDED;
+    const { audit, onRefused, pressEnter, advance } = setup({ inspect: () => state, pressEnter: vi.fn(async () => { state = REFUSED; }) });
+    audit.track('p', 0, 'event-inbox', '2426');
+    await audit.check();
+    advance(5 * MIN);
+    await audit.check(); // Enter
+    advance(MIN);
+    await audit.check();
+    expect(onRefused).toHaveBeenCalledTimes(1);
+  });
+
+  it('recorded but not yet answered stays tracked until the outcome shows, without stranded clocks', async () => {
+    let state: typeof NOT_RECORDED = RECORDED_PENDING;
+    const { audit, onRefused, onStranded, pressEnter, advance } = setup({ inspect: () => state });
+    audit.track('p', 0, 'mail', 'm1');
+    for (let i = 0; i < 15; i += 1) {
+      advance(MIN);
+      await audit.check();
+    }
+    expect(audit.size()).toBe(1);
+    expect(onStranded).not.toHaveBeenCalled();
+    expect(pressEnter).not.toHaveBeenCalled();
+    state = WORKING;
+    await audit.check();
+    expect(audit.size()).toBe(0);
+    expect(onRefused).not.toHaveBeenCalled();
+  });
+
+  it('recorded with an outcome that never shows is let go at the age bound, quietly', async () => {
+    const { audit, onStranded, onRefused, advance } = setup({ inspect: () => RECORDED_PENDING, maxAgeMs: 180 * MIN });
+    audit.track('p', 0, 'mail', 'm1');
+    advance(180 * MIN);
+    await audit.check();
+    expect(audit.size()).toBe(0);
+    expect(onStranded).not.toHaveBeenCalled();
+    expect(onRefused).not.toHaveBeenCalled();
+  });
+
+  it('a hand-back that throws does not break the audit', async () => {
+    const { audit } = setup({ inspect: () => REFUSED, onRefused: () => { throw new Error('boom'); } });
+    audit.track('p', 0, 'mail', 'm1');
+    await expect(audit.check()).resolves.toBeUndefined();
+    expect(audit.size()).toBe(0);
+  });
+
   it('stops tracking when the transcript becomes unavailable', async () => {
-    const { audit, onStranded, advance } = setup({ recorded: () => null });
+    const { audit, onStranded, advance } = setup({ inspect: () => null });
     audit.track('p', 0, 'mail', 'm1');
     advance(11 * MIN);
     await audit.check();

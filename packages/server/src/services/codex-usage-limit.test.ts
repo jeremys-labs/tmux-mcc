@@ -9,11 +9,18 @@ describe('parseUsageLimitResetAt', () => {
   it('time only, later today (Eli 12-20 22:27 local -> 23:11)', () => {
     expect(parseUsageLimitResetAt(TIME_ONLY, local(2026, 11, 20, 22, 27))).toBe(local(2026, 11, 20, 23, 11));
   });
-  it('time only, already passed today -> tomorrow', () => {
+  it('time only, well past today -> tomorrow', () => {
     expect(parseUsageLimitResetAt(TIME_ONLY, local(2026, 11, 20, 23, 30))).toBe(local(2026, 11, 21, 23, 11));
   });
+  it('read within the printed minute, or a few minutes late, still means tonight (Codex P2)', () => {
+    expect(parseUsageLimitResetAt(TIME_ONLY, local(2026, 11, 20, 23, 11) + 10_000)).toBe(local(2026, 11, 20, 23, 11));
+    expect(parseUsageLimitResetAt(TIME_ONLY, local(2026, 11, 20, 23, 19))).toBe(local(2026, 11, 20, 23, 11));
+    expect(parseUsageLimitResetAt(TIME_ONLY, local(2026, 11, 20, 23, 21))).toBe(local(2026, 11, 21, 23, 11));
+  });
+
   it('12 AM and 12 PM', () => {
     expect(parseUsageLimitResetAt('try again at 12:05 AM.', local(2026, 11, 20, 23, 0))).toBe(local(2026, 11, 21, 0, 5));
+    expect(parseUsageLimitResetAt('try again at 12:05 AM.', local(2026, 11, 21, 0, 30))).toBe(local(2026, 11, 22, 0, 5));
     expect(parseUsageLimitResetAt('try again at 12:05 PM.', local(2026, 11, 20, 9, 0))).toBe(local(2026, 11, 20, 12, 5));
   });
   it('dated (Eli 12-15 -> Dec 19th 6:51 AM)', () => {
@@ -37,6 +44,12 @@ describe('createCodexUsageLimitHold', () => {
     expect(hold.isHeld()).toBe(false);
     expect(hold.isHeld()).toBe(false);
     expect(log.mock.calls.filter(([line]) => String(line).includes('released'))).toHaveLength(1);
+  });
+
+  it('a refusal read 10 s after the printed minute holds about a minute, not a day (Codex P2)', () => {
+    const now = local(2026, 11, 20, 23, 11) + 10_000;
+    const hold = createCodexUsageLimitHold({ now: () => now });
+    expect(hold.hold(TIME_ONLY)).toBe(local(2026, 11, 20, 23, 12));
   });
 
   it('no readable reset: re-probe after the fallback, never hold forever', () => {

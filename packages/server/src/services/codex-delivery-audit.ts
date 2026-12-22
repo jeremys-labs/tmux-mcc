@@ -1,32 +1,46 @@
 /**
- * Follows up every codex submission that the transcript had not yet recorded when submit
- * returned. A prompt queued behind a busy turn is recorded when that turn ends and drops off
- * here quietly; a prompt stranded in the composer is nudged once (Enter, only into a composer
- * that visibly holds it, only while codex is idle) and then reported to a human.
+ * Follows every codex submission whose OUTCOME was not known when submit returned, until the
+ * transcript shows it: recorded and working (done), recorded and refused on the usage limit
+ * (handed back for redelivery), or never recorded (nudged once, then reported).
  *
- * The clocks run on IDLE time, not age: codex records a queued prompt when the running turn
- * ends, and Eli's turns routinely run past 10 minutes. Unrecorded-while-busy is normal;
- * unrecorded-while-idle is stranded. Age alone pages on healthy agents (isla, PR #60 review).
- * One bound on age remains, for a readiness gate that wrongly reads busy forever.
+ * The stranded clocks run on IDLE time, not age: codex records a queued prompt when the
+ * running turn ends, and Eli's turns routinely run past 10 minutes. Unrecorded-while-busy is
+ * normal; unrecorded-while-idle is stranded. Age alone pages on healthy agents (isla, PR #60
+ * review). One bound on age remains, for a readiness gate that wrongly reads busy forever.
+ *
+ * Receipt alone is not success (Codex review, PR #60): a prompt queued behind a busy turn can
+ * be recorded and then refused on the usage limit. It was acked at submit, so nothing else
+ * will ever redeliver it; `onRefused` is its only way back.
  *
  * 2026-12-22: Jeremy's Buzz message sat in Eli's composer from 00:18 to 08:59 ET. The wrapper
  * had logged it `confirmed` and nothing ever looked again.
  */
+import type { RolloutSubmission } from './codex-rollout.js';
+
+export interface AuditedSubmission {
+  prompt: string;
+  sinceMs: number;
+  label: string;
+  id: string;
+}
+
 export interface CodexDeliveryAuditOptions {
   now?: () => number;
-  /** true = recorded, false = not yet, null = transcript unavailable (stop tracking). */
-  recorded: (prompt: string, sinceMs: number) => boolean | null;
+  /** The transcript's view of this submission; null = transcript unavailable (stop tracking). */
+  inspect: (prompt: string, sinceMs: number) => RolloutSubmission | null;
   /** true = the composer visibly holds this prompt. */
   composerHolds: (prompt: string) => boolean;
   isIdle: () => boolean | Promise<boolean>;
   pressEnter: () => Promise<void>;
   onStranded: (label: string, id: string, ageMs: number) => void;
+  /** Recorded, then refused on the usage limit. Already acked: the caller must redeliver it. */
+  onRefused: (submission: AuditedSubmission, usageLimitMessage: string) => void;
   log?: (line: string) => void;
   /** Continuous idle time, unrecorded, before the one Enter. */
   nudgeAfterMs?: number;
   /** Continuous idle time, unrecorded, before the report. */
   alertAfterMs?: number;
-  /** Total age after which it is reported even while codex looks busy. */
+  /** Total age after which it is reported (unrecorded) or let go (recorded) even while codex looks busy. */
   maxAgeMs?: number;
   maxTracked?: number;
 }
@@ -37,11 +51,7 @@ export interface CodexDeliveryAudit {
   size(): number;
 }
 
-interface Pending {
-  prompt: string;
-  sinceMs: number;
-  label: string;
-  id: string;
+interface Pending extends AuditedSubmission {
   nudged: boolean;
   /** When codex was first seen idle with this still unrecorded; reset whenever it is busy. */
   idleSinceMs: number | null;
@@ -56,8 +66,9 @@ export function createCodexDeliveryAudit(options: CodexDeliveryAuditOptions): Co
   const maxTracked = options.maxTracked ?? 50;
   const pending: Pending[] = [];
 
+  const drop = (entry: Pending) => pending.splice(pending.indexOf(entry), 1);
   const report = (entry: Pending, age: number, why: string) => {
-    pending.splice(pending.indexOf(entry), 1);
+    drop(entry);
     log(`codex delivery audit: ${entry.label} ${entry.id} NOT received after ${Math.round(age / 1000)}s (${why}); reporting`);
     try {
       options.onStranded(entry.label, entry.id, age);
@@ -73,7 +84,7 @@ export function createCodexDeliveryAudit(options: CodexDeliveryAuditOptions): Co
         log(`codex delivery audit full; stopped tracking ${dropped.label} ${dropped.id}`);
       }
       pending.push({ prompt, sinceMs, label, id, nudged: false, idleSinceMs: null });
-      log(`codex delivery audit tracking ${label} ${id} (not yet in transcript)`);
+      log(`codex delivery audit tracking ${label} ${id} (outcome not yet in transcript)`);
     },
     async check() {
       if (pending.length === 0) return;
@@ -81,12 +92,29 @@ export function createCodexDeliveryAudit(options: CodexDeliveryAuditOptions): Co
       for (const entry of [...pending]) {
         const t = now();
         const age = t - entry.sinceMs;
-        const seen = options.recorded(entry.prompt, entry.sinceMs);
-        if (seen !== false) {
-          pending.splice(pending.indexOf(entry), 1);
-          log(seen ? `codex delivery audit: ${entry.label} ${entry.id} recorded after ${Math.round(age / 1000)}s`
-            : `codex delivery audit: transcript unavailable; stopped tracking ${entry.label} ${entry.id}`);
+        const state = options.inspect(entry.prompt, entry.sinceMs);
+        if (state === null) {
+          drop(entry);
+          log(`codex delivery audit: transcript unavailable; stopped tracking ${entry.label} ${entry.id}`);
           continue;
+        }
+        if (state.recorded) {
+          if (state.usageLimitMessage) {
+            drop(entry);
+            log(`codex delivery audit: ${entry.label} ${entry.id} recorded, then REFUSED on the usage limit; handing back for redelivery`);
+            try {
+              options.onRefused({ prompt: entry.prompt, sinceMs: entry.sinceMs, label: entry.label, id: entry.id }, state.usageLimitMessage);
+            } catch (error) {
+              log(`codex delivery audit redelivery hand-back failed: ${String(error)}`);
+            }
+          } else if (state.settled) {
+            drop(entry);
+            log(`codex delivery audit: ${entry.label} ${entry.id} recorded and working after ${Math.round(age / 1000)}s`);
+          } else if (age >= maxAgeMs) {
+            drop(entry);
+            log(`codex delivery audit: ${entry.label} ${entry.id} recorded, outcome never seen; let go at the age bound`);
+          }
+          continue; // recorded: the stranded clocks do not apply
         }
         if (!idle) {
           entry.idleSinceMs = null; // queued behind a turn: recorded when it ends
