@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCodexRedelivery, type CodexRedeliveryOptions } from './codex-redelivery.js';
+import { createCodexRedelivery, refusedHandBack, type CodexRedeliveryOptions } from './codex-redelivery.js';
 
 const SUB = { prompt: 'p', sinceMs: 0, label: 'mail', id: 'm1' };
 const MIN = 60_000;
@@ -110,5 +110,35 @@ describe('createCodexRedelivery', () => {
     expect(deliver).toHaveBeenCalledTimes(1);
     release();
     await first;
+  });
+});
+
+describe('refusedHandBack', () => {
+  it('a turn that never acted gets its own prompt back', () => {
+    expect(refusedHandBack(SUB, false)).toBe(SUB);
+  });
+
+  it('a turn that acted gets ONE resume line naming the original id, not the prompt (isla, 2026-12-22)', () => {
+    const back = refusedHandBack({ prompt: 'do the thing', sinceMs: 5, label: 'mail', id: 'msg_e8eaeb84' }, true);
+    expect(back.prompt).not.toContain('do the thing');
+    expect(back.prompt).toMatch(/^\[Wrapper\] .*cut off by Codex's usage limit/);
+    expect(back.prompt).toContain('mail message msg_e8eaeb84');
+    expect(back.prompt).toContain('look it up by its id: msg_e8eaeb84.');
+    expect(back).toMatchObject({ label: 'mail', id: 'msg_e8eaeb84:resume', sinceMs: 5 });
+  });
+
+  it('a resume line cut off again resolves to the same id and still names the original', () => {
+    const first = refusedHandBack({ ...SUB, id: 'm1' }, true);
+    const second = refusedHandBack(first, true);
+    expect(second.id).toBe('m1:resume');
+    expect(second.prompt).toContain('look it up by its id: m1.');
+    expect(second.prompt).not.toContain('m1:resume');
+  });
+
+  it('two mid-turn refusals of one message queue one resume line', () => {
+    const { r } = setup({ isHeld: () => true });
+    r.add(refusedHandBack({ ...SUB, id: 'm1' }, true));
+    r.add(refusedHandBack(refusedHandBack({ ...SUB, id: 'm1' }, true), true));
+    expect(r.size()).toBe(1);
   });
 });

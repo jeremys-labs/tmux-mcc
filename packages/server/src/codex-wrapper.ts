@@ -23,7 +23,7 @@ import { codexPromptLeftComposer, codexSubmissionState } from './services/codex-
 import { createCodexRolloutLocator, inspectRolloutSubmission, rolloutSize, watchRolloutSubmission } from './services/codex-rollout.js';
 import { createCodexUsageLimitHold } from './services/codex-usage-limit.js';
 import { createCodexDeliveryAudit } from './services/codex-delivery-audit.js';
-import { createCodexRedelivery } from './services/codex-redelivery.js';
+import { createCodexRedelivery, refusedHandBack } from './services/codex-redelivery.js';
 import { createCodexMaintenance } from './services/codex-maintenance.js';
 import { createRuntimeTaskQueue } from './services/runtime-task-queue.js';
 import { parseRuntimeWrapperArgs } from './services/runtime-wrapper-args.js';
@@ -150,12 +150,13 @@ const usageWatchMs = Number(process.env.CODEX_WRAPPER_USAGE_LIMIT_WATCH_MS ?? '6
  * Returns codex's usage-limit text, or null. A prompt not yet in the transcript goes to the
  * delivery audit instead of being taken on the screen's word.
  */
-async function followCodexSubmission(prompt: string, sub: CodexSubmission, label: string, id: string): Promise<string | null> {
+async function followCodexSubmission(prompt: string, sub: CodexSubmission, label: string, id: string): Promise<{ usageLimitMessage: string; startedWork: boolean } | null> {
   if (!sub.rollout) return null;
   const deadline = Date.now() + usageWatchMs;
   // One incremental watch from the pre-submit offset, handed on to the audit with what it has
   // seen, so a later flood of transcript cannot erase this submission's receipt or refusal.
   const watch = watchRolloutSubmission(locateRollout, prompt, sub.sinceMs, { file: sub.rollout, offset: sub.offset });
+  let relocated = false;
   for (;;) {
     let state;
     try {
@@ -165,10 +166,20 @@ async function followCodexSubmission(prompt: string, sub: CodexSubmission, label
       return null;
     }
     if (!state) return null;
-    if (state.usageLimitMessage) return state.usageLimitMessage;
+    if (state.usageLimitMessage) return { usageLimitMessage: state.usageLimitMessage, startedWork: state.startedWork };
     if (state.recorded && state.settled) return null;
+    // Working, or outcome unknown at the deadline: the audit follows it to the turn's end
+    // (a refusal can still come partway through), without holding the delivery queue.
+    if (state.recorded && state.startedWork) {
+      deliveryAudit.track(prompt, sub.sinceMs, label, id, watch);
+      return null;
+    }
     if (Date.now() >= deadline) {
-      // Outcome unknown (queued, or recorded but not yet answered): follow it to the end.
+      if (!state.recorded && !relocated) {
+        relocated = true;
+        watch.relocate(); // the session may have moved to a rollout created at this submit
+        continue;
+      }
       deliveryAudit.track(prompt, sub.sinceMs, label, id, watch);
       return null;
     }
@@ -292,9 +303,9 @@ const deliveryAudit = createCodexDeliveryAudit({
       return null;
     }
   },
-  onRefused: (submission, message) => {
+  onRefused: (submission, message, startedWork) => {
     usageHold.hold(message);
-    redelivery.add(submission);
+    redelivery.add(refusedHandBack(submission, startedWork));
   },
   composerHolds: (prompt) => (readRenderedScreen ? codexPromptLeftComposer(readRenderedScreen(), prompt) === false : false),
   isIdle: async () => {
@@ -355,9 +366,14 @@ const injectionGate = createCodexInjectionGate({
   submit: async (prompt, id, label) => {
     const sub = await stdinGate.run(() => submitCodexPrompt(prompt));
     logSubmitOutcome(sub.outcome, 'inbound');
-    const limited = await followCodexSubmission(prompt, sub, label, id);
-    if (limited) {
-      usageHold.hold(limited);
+    const refused = await followCodexSubmission(prompt, sub, label, id);
+    if (refused) {
+      usageHold.hold(refused.usageLimitMessage);
+      if (refused.startedWork) {
+        // The turn acted before the refusal: ack, and send one resume line after the hold.
+        redelivery.add(refusedHandBack({ prompt, sinceMs: sub.sinceMs, label, id }, true));
+        return;
+      }
       throw new CodexUsageLimitedError(label, id);
     }
   },
@@ -468,10 +484,12 @@ const pollers = startRuntimeInboxPollers({
       appendRuntimeLog(formatInjectionLog('handoff', undefined, prompt));
       const sub = await stdinGate.run(() => submitCodexPrompt(prompt));
       logSubmitOutcome(sub.outcome, 'handoff');
-      const limited = await followCodexSubmission(prompt, sub, 'handoff', 'handoff');
-      if (limited) {
-        usageHold.hold(limited);
-        return false;
+      const refused = await followCodexSubmission(prompt, sub, 'handoff', 'handoff');
+      if (refused) {
+        usageHold.hold(refused.usageLimitMessage);
+        if (!refused.startedWork) return false;
+        // The turn acted: resending the handoff would repeat it. One resume line instead.
+        redelivery.add(refusedHandBack({ prompt, sinceMs: sub.sinceMs, label: 'handoff', id: 'handoff' }, true));
       }
       appendInjectionJournalEntry(contentRoot, agentKey, {
         ts: new Date().toISOString(),

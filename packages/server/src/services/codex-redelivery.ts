@@ -101,3 +101,26 @@ export function createCodexRedelivery(options: CodexRedeliveryOptions): CodexRed
     },
   };
 }
+
+const RESUME_SUFFIX = ':resume';
+
+/**
+ * How a refused submission comes back. A turn that never acted gets its prompt resent. A turn
+ * that ACTED before the refusal (replied, ran a command) gets ONE resume line instead: codex
+ * still has the prompt and the partial work in its session, and a resend would repeat what
+ * was already done (isla, 2026-12-22). The resume line names the original id so the agent can
+ * re-read the message if its context lost it, and every resume of one message shares one id,
+ * so the queue's dedupe keeps it to a single line.
+ */
+export function refusedHandBack(submission: AuditedSubmission, startedWork: boolean): AuditedSubmission {
+  if (!startedWork) return submission;
+  const original = submission.id.endsWith(RESUME_SUFFIX) ? submission.id.slice(0, -RESUME_SUFFIX.length) : submission.id;
+  return {
+    prompt:
+      `[Wrapper] Your previous turn, for ${submission.label} message ${original}, was cut off by Codex's usage limit before it finished. ` +
+      `Continue where you left off. If that message is no longer in your context, look it up by its id: ${original}.`,
+    sinceMs: submission.sinceMs,
+    label: submission.label,
+    id: `${original}${RESUME_SUFFIX}`,
+  };
+}

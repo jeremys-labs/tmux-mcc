@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { createCodexDeliveryAudit, type CodexDeliveryAuditOptions } from './codex-delivery-audit.js';
 
 const MIN = 60_000;
-const NOT_RECORDED = { recorded: false, usageLimitMessage: null, settled: false };
-const WORKING = { recorded: true, usageLimitMessage: null, settled: true };
-const RECORDED_PENDING = { recorded: true, usageLimitMessage: null, settled: false };
-const REFUSED = { recorded: true, usageLimitMessage: 'try again at 11:11 PM.', settled: true };
+const NOT_RECORDED = { recorded: false, usageLimitMessage: null, startedWork: false, settled: false };
+const WORKING = { recorded: true, usageLimitMessage: null, startedWork: true, settled: true };
+const RECORDED_PENDING = { recorded: true, usageLimitMessage: null, startedWork: false, settled: false };
+const ACTING = { recorded: true, usageLimitMessage: null, startedWork: true, settled: false };
+const REFUSED_MIDTURN = { recorded: true, usageLimitMessage: 'try again at 11:51 AM.', startedWork: true, settled: true };
+const REFUSED = { recorded: true, usageLimitMessage: 'try again at 11:11 PM.', startedWork: false, settled: true };
 const view = (seen: () => boolean) => () => (seen() ? WORKING : NOT_RECORDED);
 
 function setup(overrides: Partial<CodexDeliveryAuditOptions> = {}) {
@@ -134,7 +136,7 @@ describe('createCodexDeliveryAudit', () => {
     advance(MIN);
     await audit.check();
     expect(onRefused).toHaveBeenCalledTimes(1);
-    expect(onRefused).toHaveBeenCalledWith({ prompt: 'p', sinceMs: 0, label: 'mail', id: 'm1' }, REFUSED.usageLimitMessage);
+    expect(onRefused).toHaveBeenCalledWith({ prompt: 'p', sinceMs: 0, label: 'mail', id: 'm1' }, REFUSED.usageLimitMessage, false);
     expect(onStranded).not.toHaveBeenCalled();
     expect(pressEnter).not.toHaveBeenCalled();
     expect(audit.size()).toBe(0);
@@ -223,6 +225,23 @@ describe('createCodexDeliveryAudit watch hand-over', () => {
     audit.track('p', 0, 'mail', 'm1', watch);
     await audit.check();
     expect(inspect).toHaveBeenCalledWith({ prompt: 'p', sinceMs: 0, label: 'mail', id: 'm1' }, watch);
-    expect(onRefused).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'p', id: 'm1', label: 'mail' }), REFUSED.usageLimitMessage);
+    expect(onRefused).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'p', id: 'm1', label: 'mail' }), REFUSED.usageLimitMessage, false);
+  });
+});
+
+describe('createCodexDeliveryAudit mid-turn refusal', () => {
+  it('a turn that is acting stays tracked (no clocks) until it ends, then a refusal is handed back as having acted', async () => {
+    let state: object = ACTING;
+    const { audit, onRefused, onStranded, pressEnter, advance } = setup({ inspect: () => state as never });
+    audit.track('p', 0, 'mail', 'm1');
+    advance(40 * 60_000);
+    await audit.check();
+    expect(audit.size()).toBe(1);
+    expect(pressEnter).not.toHaveBeenCalled();
+    expect(onStranded).not.toHaveBeenCalled();
+    state = REFUSED_MIDTURN;
+    await audit.check();
+    expect(onRefused).toHaveBeenCalledWith({ prompt: 'p', sinceMs: 0, label: 'mail', id: 'm1' }, REFUSED_MIDTURN.usageLimitMessage, true);
+    expect(audit.size()).toBe(0);
   });
 });

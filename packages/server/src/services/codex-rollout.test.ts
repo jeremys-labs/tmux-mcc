@@ -39,12 +39,24 @@ describe('inspectRolloutSubmission', () => {
   it('a turn refused on the usage limit (Eli 03:28Z): recorded, limit text, settled', () => {
     // Codex logs an item_completed for the user item right after it (Eli 13:59:50Z); that is not the model working.
     const file = write([meta('/w'), started(T0 + 500), user(T0 + 510, PROMPT), userItem(T0 + 512), limitFail(T0 + 1300)]);
-    expect(inspectRolloutSubmission(file, PROMPT, T0)).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, settled: true });
+    expect(inspectRolloutSubmission(file, PROMPT, T0)).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, startedWork: false, settled: true });
   });
 
-  it('a working turn: recorded and settled at the first model item, no limit', () => {
+  it('a working turn: started work at the first model item, but NOT settled until it ends', () => {
     const file = write([meta('/w'), user(T0 + 10, PROMPT), userItem(T0 + 12), reasoning(T0 + 3000)]);
-    expect(inspectRolloutSubmission(file, PROMPT, T0)).toEqual({ recorded: true, usageLimitMessage: null, settled: true });
+    expect(inspectRolloutSubmission(file, PROMPT, T0)).toEqual({ recorded: true, usageLimitMessage: null, startedWork: true, settled: false });
+  });
+
+  it('refused PARTWAY through a turn that acted (Eli 2026-12-22 15:50Z): limit text, startedWork', () => {
+    const agent = (ms: number) => JSON.stringify({ timestamp: at(ms), type: 'event_msg', payload: { type: 'item_completed', turn_id: 't1', item: { type: 'AgentMessage' } } });
+    const command = (ms: number) => JSON.stringify({ timestamp: at(ms), type: 'event_msg', payload: { type: 'item_completed', turn_id: 't1', item: { type: 'CommandExecution' } } });
+    const file = write([meta('/w'), started(T0 + 5), user(T0 + 10, PROMPT), userItem(T0 + 12), reasoning(T0 + 2100), agent(T0 + 2700), command(T0 + 6700), limitFail(T0 + 7100)]);
+    expect(inspectRolloutSubmission(file, PROMPT, T0)).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, startedWork: true, settled: true });
+  });
+
+  it('a working turn that ends normally is settled, started work, no limit', () => {
+    const file = write([meta('/w'), user(T0 + 10, PROMPT), reasoning(T0 + 3000), done(T0 + 4000)]);
+    expect(inspectRolloutSubmission(file, PROMPT, T0)).toEqual({ recorded: true, usageLimitMessage: null, startedWork: true, settled: true });
   });
 
   it('a normal completion is settled without a limit', () => {
@@ -54,7 +66,7 @@ describe('inspectRolloutSubmission', () => {
 
   it('nothing written after the submit (Eli 05:18Z, stranded): not recorded', () => {
     const file = write([meta('/w'), user(T0 - 3_600_000, 'an older prompt'), limitFail(T0 - 3_599_000)]);
-    expect(inspectRolloutSubmission(file, PROMPT, T0)).toEqual({ recorded: false, usageLimitMessage: null, settled: false });
+    expect(inspectRolloutSubmission(file, PROMPT, T0)).toEqual({ recorded: false, usageLimitMessage: null, startedWork: false, settled: false });
   });
 
   it('the same prompt recorded BEFORE the submit does not count', () => {
@@ -77,7 +89,7 @@ describe('inspectRolloutSubmission', () => {
 
   it('recorded with nothing after it yet is not settled', () => {
     const file = write([meta('/w'), user(T0 + 10, PROMPT)]);
-    expect(inspectRolloutSubmission(file, PROMPT, T0)).toEqual({ recorded: true, usageLimitMessage: null, settled: false });
+    expect(inspectRolloutSubmission(file, PROMPT, T0)).toEqual({ recorded: true, usageLimitMessage: null, startedWork: false, settled: false });
   });
 
   it('reads from the pre-submit offset: only what codex wrote after it counts', () => {
@@ -85,7 +97,7 @@ describe('inspectRolloutSubmission', () => {
     const offset = rolloutSize(file);
     expect(inspectRolloutSubmission(file, PROMPT, T0, offset).recorded).toBe(false);
     fs.appendFileSync(file, user(T0 + 20, PROMPT) + '\n' + limitFail(T0 + 900) + '\n');
-    expect(inspectRolloutSubmission(file, PROMPT, T0, offset)).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, settled: true });
+    expect(inspectRolloutSubmission(file, PROMPT, T0, offset)).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, startedWork: false, settled: true });
   });
 
   it('an offset past the end (file replaced) falls back to the tail', () => {
@@ -153,9 +165,9 @@ describe('watchRolloutSubmission', () => {
     const file = write([meta('/a')]);
     const w = watchRolloutSubmission(pinned(file), PROMPT, T0, { file, offset: rolloutSize(file) });
     append(file, [started(T0 + 100), user(T0 + 200, PROMPT), limitFail(T0 + 900)]);
-    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, settled: true });
+    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, startedWork: false, settled: true });
     append(file, [flood(T0 + 2000)]);
-    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, settled: true });
+    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, startedWork: false, settled: true });
     expect(inspectRolloutSubmission(file, PROMPT, T0).recorded).toBe(false); // what the one-shot read sees
   });
 
@@ -163,9 +175,9 @@ describe('watchRolloutSubmission', () => {
     const file = write([meta('/a')]);
     const w = watchRolloutSubmission(pinned(file), PROMPT, T0, { file, offset: rolloutSize(file) });
     append(file, [started(T0 + 100), user(T0 + 200, PROMPT), userItem(T0 + 210)]);
-    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: null, settled: false });
+    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: null, startedWork: false, settled: false });
     append(file, [flood(T0 + 2000), limitFail(T0 + 3000)]);
-    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, settled: true });
+    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, startedWork: false, settled: true });
   });
 
   it('a flood between submit and the first poll is read through, not skipped', () => {
@@ -194,7 +206,18 @@ describe('watchRolloutSubmission', () => {
     current = write([meta('/a'), user(T0 + 200, PROMPT), reasoning(T0 + 300)], 'rollout-b.jsonl');
     expect(w.poll()?.recorded).toBe(false); // re-locates at most every 30 s
     now += 30_000;
-    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: null, settled: true });
+    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: null, startedWork: true, settled: false });
+  });
+
+  it('relocate() forces the next poll to re-locate, inside the throttle (0.179 rollout created at first submit)', () => {
+    const a = write([meta('/a')], 'rollout-a.jsonl');
+    let current = a;
+    const w = watchRolloutSubmission(() => current, PROMPT, T0, { file: a, offset: rolloutSize(a) }, () => 0);
+    expect(w.poll()?.recorded).toBe(false);
+    current = write([meta('/a'), user(T0 + 200, PROMPT)], 'rollout-b.jsonl');
+    expect(w.poll()?.recorded).toBe(false);
+    w.relocate();
+    expect(w.poll()?.recorded).toBe(true);
   });
 
   it('a file truncated below the read position is re-read from its tail', () => {

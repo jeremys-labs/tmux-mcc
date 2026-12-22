@@ -38,7 +38,7 @@ export interface CodexDeliveryAuditOptions {
   pressEnter: () => Promise<void>;
   onStranded: (label: string, id: string, ageMs: number) => void;
   /** Recorded, then refused on the usage limit. Already acked: the caller must redeliver it. */
-  onRefused: (submission: AuditedSubmission, usageLimitMessage: string) => void;
+  onRefused: (submission: AuditedSubmission, usageLimitMessage: string, startedWork: boolean) => void;
   log?: (line: string) => void;
   /** Continuous idle time, unrecorded, before the one Enter. */
   nudgeAfterMs?: number;
@@ -108,13 +108,13 @@ export function createCodexDeliveryAudit(options: CodexDeliveryAuditOptions): Co
             drop(entry);
             log(`codex delivery audit: ${entry.label} ${entry.id} recorded, then REFUSED on the usage limit; handing back for redelivery`);
             try {
-              options.onRefused({ prompt: entry.prompt, sinceMs: entry.sinceMs, label: entry.label, id: entry.id }, state.usageLimitMessage);
+              options.onRefused({ prompt: entry.prompt, sinceMs: entry.sinceMs, label: entry.label, id: entry.id }, state.usageLimitMessage, state.startedWork);
             } catch (error) {
               log(`codex delivery audit redelivery hand-back failed: ${String(error)}`);
             }
           } else if (state.settled) {
             drop(entry);
-            log(`codex delivery audit: ${entry.label} ${entry.id} recorded and working after ${Math.round(age / 1000)}s`);
+            log(`codex delivery audit: ${entry.label} ${entry.id} recorded and its turn ended after ${Math.round(age / 1000)}s`);
           } else if (age >= maxAgeMs) {
             drop(entry);
             log(`codex delivery audit: ${entry.label} ${entry.id} recorded, outcome never seen; let go at the age bound`);
