@@ -20,7 +20,17 @@ export interface RolloutSubmission {
   recorded: boolean;
   /** The turn that message started ended with a usage-limit error: codex's message text. */
   usageLimitMessage: string | null;
-  /** The turn is past the point where a usage-limit failure would show (it failed, or it is working). */
+  /**
+   * The model completed an item for this turn (reasoning, a reply, a command): the turn ACTED.
+   * A usage-limit refusal after this point must not resend the prompt, which would repeat
+   * what the turn already did.
+   */
+  startedWork: boolean;
+  /**
+   * The turn ended (`task_complete`). Only the end says how it went: codex can refuse on the
+   * usage limit partway through a turn that already acted (Eli, 2026-12-22 15:50Z: reasoning,
+   * a reply and a command, then `usage_limit_exceeded`).
+   */
   settled: boolean;
 }
 
@@ -179,7 +189,7 @@ function userText(payload: any): string | null {
 export function inspectRolloutSubmission(file: string, prompt: string, sinceMs: number, fromOffset?: number): RolloutSubmission {
   const needle = stripWhitespace(prompt);
   const cutoff = sinceMs - CLOCK_SLACK_MS;
-  const result: RolloutSubmission = { recorded: false, usageLimitMessage: null, settled: false };
+  const result: RolloutSubmission = { recorded: false, usageLimitMessage: null, startedWork: false, settled: false };
   if (!needle) return result;
   for (const line of readTailLines(file, fromOffset)) {
     if (applyLine(result, line, needle, cutoff)) break;
@@ -211,10 +221,9 @@ function applyLine(result: RolloutSubmission, line: string, needle: string, cuto
     result.settled = true;
     return true;
   }
-  // Any completed non-user item means the model answered: the turn is working, not refused.
+  // A completed non-user item means the turn acted. It can still be refused before it ends.
   if (payload?.type === 'item_completed' && payload?.item?.type && payload.item.type !== 'UserMessage') {
-    result.settled = true;
-    return true;
+    result.startedWork = true;
   }
   return false;
 }
@@ -222,6 +231,12 @@ function applyLine(result: RolloutSubmission, line: string, needle: string, cuto
 export interface RolloutSubmissionWatch {
   /** What the transcript has shown so far; null when no transcript can be found. */
   poll(): RolloutSubmission | null;
+  /**
+   * Re-locate on the next poll regardless of the throttle. Codex 0.179 writes a resumed
+   * session's NEW rollout only at its first submit, so the file chosen at submit time can be
+   * the previous one (Eli, 2026-12-22 15:50Z).
+   */
+  relocate(): void;
 }
 
 const RELOCATE_EVERY_MS = 30_000;
@@ -243,13 +258,16 @@ export function watchRolloutSubmission(
 ): RolloutSubmissionWatch {
   const needle = stripWhitespace(prompt);
   const cutoff = sinceMs - CLOCK_SLACK_MS;
-  const result: RolloutSubmission = { recorded: false, usageLimitMessage: null, settled: false };
+  const result: RolloutSubmission = { recorded: false, usageLimitMessage: null, startedWork: false, settled: false };
   let file = start.file;
   let cursor: number | undefined = start.file ? start.offset : undefined;
   let carry: Buffer = Buffer.alloc(0);
   let lastLocateMs = start.file ? now() : -Infinity;
 
   return {
+    relocate() {
+      lastLocateMs = -Infinity;
+    },
     poll() {
       if (!needle || result.settled) return { ...result };
       if (!result.recorded && now() - lastLocateMs >= RELOCATE_EVERY_MS) {
