@@ -63,8 +63,18 @@ export interface CodexInjectionGateOptions {
   onFault?: (message: string) => void;
 }
 
+export interface CodexDeliverOptions {
+  /**
+   * Never take the "inject without confirmation" path: a closed window always defers, and
+   * neither the retry budget nor the never-ready streak is touched. For redelivery of a
+   * message already lost once — typing it into a busy composer is exactly how Jeremy's
+   * 2026-12-22 Buzz message was stranded (isla, PR #60).
+   */
+  windowRequired?: boolean;
+}
+
 export interface CodexInjectionGate {
-  deliver: (prompt: string, id: string, label: string) => Promise<void>;
+  deliver: (prompt: string, id: string, label: string, opts?: CodexDeliverOptions) => Promise<void>;
 }
 
 export function createCodexInjectionGate(options: CodexInjectionGateOptions): CodexInjectionGate {
@@ -76,10 +86,14 @@ export function createCodexInjectionGate(options: CodexInjectionGateOptions): Co
   let neverReadyStreak = 0;
 
   return {
-    async deliver(prompt, id, label) {
+    async deliver(prompt, id, label, opts) {
       if (options.isHeld?.()) throw new CodexUsageLimitedError(label, id);
       const window = await waitForWindow();
 
+      if (window === 'timeout' && opts?.windowRequired) {
+        log(`codex readiness wait timed out for ${label} ${id}; window required, deferring (no budget spent)`);
+        throw new CodexInjectionDeferredError(label, id, 0);
+      }
       if (window === 'timeout') {
         const priorDeferrals = deferrals.get(id) ?? 0;
         if (priorDeferrals < retryBudget) {

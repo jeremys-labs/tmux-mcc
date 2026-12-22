@@ -16,7 +16,7 @@ import { writePreSessionContextSidecar } from './services/runtime-pre-session.js
 import { createRuntimeEventEmitter } from './services/runtime-events.js';
 import { startRuntimeInboxPollers } from './services/runtime-inbox-pollers.js';
 import { createCodexReadinessGate } from './services/runtime-codex-readiness.js';
-import { createCodexInjectionGate, CodexUsageLimitedError } from './services/runtime-codex-injection.js';
+import { createCodexInjectionGate, CodexInjectionDeferredError, CodexUsageLimitedError } from './services/runtime-codex-injection.js';
 import { createStdinGate } from './services/runtime-stdin-gate.js';
 import { submitRuntimePrompt, type SubmitOutcome } from './services/runtime-pty.js';
 import { codexPromptLeftComposer, codexSubmissionState } from './services/codex-composer.js';
@@ -320,13 +320,14 @@ const deliveryAudit = createCodexDeliveryAudit({
 });
 const redelivery = createCodexRedelivery({
   isHeld: () => usageHold.isHeld(),
-  deliver: (submission) => injectionGate.deliver(submission.prompt, submission.id, submission.label),
+  deliver: (submission) => injectionGate.deliver(submission.prompt, submission.id, submission.label, { windowRequired: true }),
+  isDeferral: (error) => error instanceof CodexInjectionDeferredError && !(error instanceof CodexUsageLimitedError),
   log: appendRuntimeLog,
   onGiveUp: (submission, attempts, error) => mailOperator(
     `Codex redelivery failed: ${agentKey}`,
     [
       `A ${submission.label} prompt (${submission.id}) was acked, then refused by codex on its usage limit.`,
-      `Redelivering it failed ${attempts} times (last: ${String(error)}). It is not queued anywhere else:`,
+      `Redelivering it did not succeed (${attempts} failed attempts; last: ${String(error)}). It is not queued anywhere else:`,
       'its source inbox already counts it as delivered. Re-send it by hand if it still matters.',
       '',
       `Runtime log: ${runtimeLogPath}`,

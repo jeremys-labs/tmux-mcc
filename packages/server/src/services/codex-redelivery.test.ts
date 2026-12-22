@@ -1,13 +1,29 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCodexRedelivery } from './codex-redelivery.js';
+import { createCodexRedelivery, type CodexRedeliveryOptions } from './codex-redelivery.js';
 
 const SUB = { prompt: 'p', sinceMs: 0, label: 'mail', id: 'm1' };
+const MIN = 60_000;
+class Busy extends Error {}
+
+function setup(overrides: Partial<CodexRedeliveryOptions> = {}) {
+  let now = 0;
+  const onGiveUp = vi.fn();
+  const r = createCodexRedelivery({
+    isHeld: () => false,
+    deliver: vi.fn(async () => {}),
+    isDeferral: (error) => error instanceof Busy,
+    onGiveUp,
+    now: () => now,
+    ...overrides,
+  });
+  return { r, onGiveUp, advance: (ms: number) => { now += ms; } };
+}
 
 describe('createCodexRedelivery', () => {
   it('waits out the hold, then sends through the normal delivery once', async () => {
     let held = true;
     const deliver = vi.fn(async () => {});
-    const r = createCodexRedelivery({ isHeld: () => held, deliver, onGiveUp: vi.fn() });
+    const { r } = setup({ isHeld: () => held, deliver });
     r.add(SUB);
     await r.tick();
     expect(deliver).not.toHaveBeenCalled();
@@ -19,10 +35,37 @@ describe('createCodexRedelivery', () => {
     expect(r.size()).toBe(0);
   });
 
-  it('a refusal or deferral keeps it, in front; a bounded number of failures is reported, not retried forever', async () => {
+  it('30 busy deferrals (a 30-min turn), then the window opens: delivered once, no give-up (isla, PR #60)', async () => {
+    let busyFor = 30;
+    const deliver = vi.fn(async () => { if (busyFor-- > 0) throw new Busy('window closed'); });
+    const { r, onGiveUp, advance } = setup({ deliver, maxAttempts: 3 });
+    r.add(SUB);
+    for (let i = 0; i < 31; i += 1) {
+      await r.tick();
+      advance(MIN);
+    }
+    expect(deliver).toHaveBeenCalledTimes(31);
+    expect(onGiveUp).not.toHaveBeenCalled();
+    expect(r.size()).toBe(0);
+  });
+
+  it('a window that never opens is given up on by AGE, not by count', async () => {
+    const deliver = vi.fn(async () => { throw new Busy('window closed'); });
+    const { r, onGiveUp, advance } = setup({ deliver, maxDeferMs: 180 * MIN });
+    r.add(SUB);
+    await r.tick(); // clock starts
+    advance(179 * MIN);
+    await r.tick();
+    expect(onGiveUp).not.toHaveBeenCalled();
+    advance(MIN);
+    await r.tick();
+    expect(onGiveUp).toHaveBeenCalledTimes(1);
+    expect(r.size()).toBe(0);
+  });
+
+  it('real failures (refusals, errors) spend attempts, keep their place, and are reported at the bound', async () => {
     const deliver = vi.fn(async () => { throw new Error('refused again'); });
-    const onGiveUp = vi.fn();
-    const r = createCodexRedelivery({ isHeld: () => false, deliver, onGiveUp, maxAttempts: 3 });
+    const { r, onGiveUp } = setup({ deliver, maxAttempts: 3 });
     r.add(SUB);
     r.add({ ...SUB, id: 'm2' });
     await r.tick();
@@ -34,8 +77,23 @@ describe('createCodexRedelivery', () => {
     expect(r.size()).toBe(1);
   });
 
+  it('a real failure resets the deferral clock', async () => {
+    let n = 0;
+    const deliver = vi.fn(async () => { n += 1; throw n === 2 ? new Error('refused') : new Busy('closed'); });
+    const { r, onGiveUp, advance } = setup({ deliver, maxDeferMs: 60 * MIN });
+    r.add(SUB);
+    await r.tick(); // busy, clock starts at 0
+    advance(50 * MIN);
+    await r.tick(); // refused: clock cleared
+    advance(MIN);
+    await r.tick(); // busy, clock restarts at 51
+    advance(50 * MIN);
+    await r.tick(); // 50 min into the new streak
+    expect(onGiveUp).not.toHaveBeenCalled();
+  });
+
   it('the same submission handed back twice is queued once', () => {
-    const r = createCodexRedelivery({ isHeld: () => true, deliver: vi.fn(), onGiveUp: vi.fn() });
+    const { r } = setup({ isHeld: () => true });
     r.add(SUB);
     r.add({ ...SUB });
     expect(r.size()).toBe(1);
@@ -44,7 +102,7 @@ describe('createCodexRedelivery', () => {
   it('never runs two deliveries at once', async () => {
     let release!: () => void;
     const deliver = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
-    const r = createCodexRedelivery({ isHeld: () => false, deliver, onGiveUp: vi.fn() });
+    const { r } = setup({ deliver });
     r.add(SUB);
     r.add({ ...SUB, id: 'm2' });
     const first = r.tick();
