@@ -55,6 +55,12 @@ export interface RuntimeInboxPollersInput {
   handoff?: HandoffPollerArgs;
   eventInbox?: EventInboxPollerArgs;
   intervalMs?: number;
+  /**
+   * While true a tick pulls nothing, so queued work stays queued instead of being prepared
+   * (raw_capture, answer-context) and refused on every poll. Codex sets it for a usage-limit
+   * hold; absent, nothing pauses.
+   */
+  isPaused?: () => boolean;
   /** Override for the underlying timer (test seam). */
   setIntervalImpl?: (handler: () => void, ms: number) => NodeJS.Timeout;
   clearIntervalImpl?: (handle: NodeJS.Timeout) => void;
@@ -80,6 +86,7 @@ export function startRuntimeInboxPollers(input: RuntimeInboxPollersInput): Runti
     handoff,
     eventInbox,
     intervalMs = DEFAULT_RUNTIME_INBOX_POLL_INTERVAL_MS,
+    isPaused,
     setIntervalImpl = setInterval,
     clearIntervalImpl = clearInterval,
   } = input;
@@ -104,6 +111,7 @@ export function startRuntimeInboxPollers(input: RuntimeInboxPollersInput): Runti
   let postHandoffDiscordContextNeeded = false;
 
   const tick = () => {
+    if (isPaused?.()) return;
     if (handoff && !handoffSettled && !handoffInFlight) {
       handoffInFlight = true;
       enqueue(async () => {

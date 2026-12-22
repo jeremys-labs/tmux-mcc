@@ -16,10 +16,25 @@ export class CodexInjectionDeferredError extends Error {
   }
 }
 
+/**
+ * Codex refused the turn on its usage limit, or a hold from an earlier refusal is still on.
+ * A deferral like the one above (not acked, redelivered), but it never spends the retry
+ * budget: injecting "without confirmation" into an exhausted limit only loses the message.
+ */
+export class CodexUsageLimitedError extends CodexInjectionDeferredError {
+  constructor(label: string, id: string) {
+    super(label, id, 0);
+    this.message = `codex usage limit: ${label} ${id} held for redelivery after the reset`;
+    this.name = 'CodexUsageLimitedError';
+  }
+}
+
 export interface CodexInjectionGateOptions {
   /** Resolves 'idle' when the codex TUI is ready to receive input, 'timeout' otherwise. */
   waitForWindow: () => Promise<'idle' | 'timeout'>;
-  submit: (prompt: string) => Promise<void>;
+  submit: (prompt: string, id: string, label: string) => Promise<void>;
+  /** True while a usage-limit hold is on: deliver refuses before typing anything. */
+  isHeld?: () => boolean;
   /** Number of times a delivery may be deferred before it is submitted without confirmation. */
   retryBudget: number;
   /** Prevents best-effort injection during startup, before Codex has reached its first prompt. */
@@ -62,6 +77,7 @@ export function createCodexInjectionGate(options: CodexInjectionGateOptions): Co
 
   return {
     async deliver(prompt, id, label) {
+      if (options.isHeld?.()) throw new CodexUsageLimitedError(label, id);
       const window = await waitForWindow();
 
       if (window === 'timeout') {
@@ -102,7 +118,7 @@ export function createCodexInjectionGate(options: CodexInjectionGateOptions): Co
       // the bound is already applied upstream; what this line owed was to stop writing the
       // prompt itself. This is the site the row named -- there were seven.
       log(formatInjectionLog(label, id, prompt));
-      await submit(prompt);
+      await submit(prompt, id, label);
     },
   };
 }

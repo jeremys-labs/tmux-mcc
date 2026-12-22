@@ -228,6 +228,31 @@ describe('startRuntimeInboxPollers', () => {
     await running;
   });
 
+  it('pulls nothing from any source while paused, and resumes when the pause lifts', () => {
+    for (const fn of [enqueueDiscord, enqueueAgentMail, enqueueRestartAgentMail, enqueueBlueBubbles, enqueueEventInbox, injectHandoff]) fn.mockClear();
+    let paused = true;
+    const enqueue = vi.fn();
+    const handle = startRuntimeInboxPollers(baseInput({
+      enqueue,
+      handoff: { workspace: '/tmp/ws', submitHandoff: vi.fn(async () => true) },
+      isPaused: () => paused,
+      setIntervalImpl: vi.fn(() => ({}) as NodeJS.Timeout),
+      clearIntervalImpl: vi.fn(),
+    }));
+    handle.tick();
+    for (const fn of [enqueueDiscord, enqueueAgentMail, enqueueRestartAgentMail, enqueueBlueBubbles, enqueueEventInbox]) {
+      expect(fn).not.toHaveBeenCalled();
+    }
+    expect(enqueue).not.toHaveBeenCalled();
+    paused = false;
+    handle.tick();
+    for (const fn of [enqueueDiscord, enqueueAgentMail, enqueueRestartAgentMail, enqueueBlueBubbles, enqueueEventInbox]) {
+      expect(fn).toHaveBeenCalledTimes(1);
+    }
+    expect(enqueue).toHaveBeenCalledTimes(1); // the handoff attempt
+    handle.stop();
+  });
+
   it('gives each channel its own deliveredIds set', () => {
     enqueueDiscord.mockClear();
     enqueueAgentMail.mockClear();

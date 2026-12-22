@@ -94,7 +94,7 @@ describe('acceptance (a): the prompt body never reaches the log', () => {
     await gate.deliver(prompt, 'msg-1', 'mail');
 
     const text = fs.readFileSync(logPath, 'utf8');
-    expect(submit).toHaveBeenCalledWith(prompt);          // the agent still receives the body
+    expect(submit).toHaveBeenCalledWith(prompt, 'msg-1', 'mail');          // the agent still receives the body
     expect(text).not.toContain('SQUAMOUS-PANGOLIN-8821'); // the log does not
     expect(text).toContain(`injecting mail msg-1: ${prompt.length} chars`);
   });
