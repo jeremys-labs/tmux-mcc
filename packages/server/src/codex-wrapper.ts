@@ -24,6 +24,7 @@ import { createCodexRolloutLocator, inspectRolloutSubmission, rolloutSize } from
 import { createCodexUsageLimitHold } from './services/codex-usage-limit.js';
 import { createCodexDeliveryAudit } from './services/codex-delivery-audit.js';
 import { createCodexRedelivery } from './services/codex-redelivery.js';
+import { createCodexMaintenance } from './services/codex-maintenance.js';
 import { createRuntimeTaskQueue } from './services/runtime-task-queue.js';
 import { parseRuntimeWrapperArgs } from './services/runtime-wrapper-args.js';
 import { appendInjectionJournalEntry, type InjectionSource } from './services/runtime-injection-journal.js';
@@ -336,18 +337,14 @@ const redelivery = createCodexRedelivery({
     true,
   ),
 });
-let auditInFlight = false;
-const auditTimer = setInterval(() => {
-  if (redelivery.size() > 0 && !usageHold.isHeld()) {
-    // Through the task queue, like every other delivery, so it never interleaves with one.
-    taskQueue.enqueue(() => redelivery.tick());
-  }
-  if (auditInFlight || deliveryAudit.size() === 0) return;
-  auditInFlight = true;
-  deliveryAudit.check()
-    .catch((error) => appendRuntimeLog(`codex delivery audit failed: ${String(error)}`))
-    .finally(() => { auditInFlight = false; });
-}, Number(process.env.CODEX_WRAPPER_DELIVERY_AUDIT_INTERVAL_MS ?? '60000'));
+const maintenance = createCodexMaintenance({
+  enqueue: (task, onTimeout) => taskQueue.enqueue(task, { onTimeout }),
+  audit: deliveryAudit,
+  redelivery,
+  isHeld: () => usageHold.isHeld(),
+  log: appendRuntimeLog,
+});
+const auditTimer = setInterval(() => maintenance.tick(), Number(process.env.CODEX_WRAPPER_DELIVERY_AUDIT_INTERVAL_MS ?? '60000'));
 
 const injectionGate = createCodexInjectionGate({
   waitForWindow: waitForCodexInjectionWindow,
