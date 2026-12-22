@@ -214,3 +214,15 @@ describe('createCodexDeliveryAudit', () => {
     expect(audit.size()).toBe(2);
   });
 });
+
+describe('createCodexDeliveryAudit watch hand-over', () => {
+  it('the watch handed over at track time is what each check reads', async () => {
+    const watch = { poll: vi.fn(() => REFUSED) };
+    const inspect = vi.fn((_s: unknown, w: typeof watch | undefined) => (w ? w.poll() : null));
+    const { audit, onRefused } = setup({ inspect });
+    audit.track('p', 0, 'mail', 'm1', watch);
+    await audit.check();
+    expect(inspect).toHaveBeenCalledWith({ prompt: 'p', sinceMs: 0, label: 'mail', id: 'm1' }, watch);
+    expect(onRefused).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'p', id: 'm1', label: 'mail' }), REFUSED.usageLimitMessage);
+  });
+});

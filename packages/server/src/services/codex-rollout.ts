@@ -182,33 +182,121 @@ export function inspectRolloutSubmission(file: string, prompt: string, sinceMs: 
   const result: RolloutSubmission = { recorded: false, usageLimitMessage: null, settled: false };
   if (!needle) return result;
   for (const line of readTailLines(file, fromOffset)) {
-    if (!line) continue;
-    let row: any;
-    try {
-      row = JSON.parse(line);
-    } catch {
-      continue; // a line still being written
-    }
-    const ts = Date.parse(row?.timestamp ?? '');
-    if (!Number.isFinite(ts) || ts < cutoff) continue;
-    const payload = row?.payload;
-    if (!result.recorded) {
-      const text = userText(payload);
-      if (text !== null && stripWhitespace(text).includes(needle)) result.recorded = true;
-      continue;
-    }
-    if (payload?.type === 'task_complete') {
-      if (payload?.error?.codex_error_info === 'usage_limit_exceeded') {
-        result.usageLimitMessage = String(payload.error.message ?? 'usage limit exceeded');
-      }
-      result.settled = true;
-      return result;
-    }
-    // Any completed non-user item means the model answered: the turn is working, not refused.
-    if (payload?.type === 'item_completed' && payload?.item?.type && payload.item.type !== 'UserMessage') {
-      result.settled = true;
-      return result;
-    }
+    if (applyLine(result, line, needle, cutoff)) break;
   }
   return result;
+}
+
+/** Folds one transcript line into `result`; true once the outcome is known (settled). */
+function applyLine(result: RolloutSubmission, line: string, needle: string, cutoff: number): boolean {
+  if (!line) return false;
+  let row: any;
+  try {
+    row = JSON.parse(line);
+  } catch {
+    return false;
+  }
+  const ts = Date.parse(row?.timestamp ?? '');
+  if (!Number.isFinite(ts) || ts < cutoff) return false;
+  const payload = row?.payload;
+  if (!result.recorded) {
+    const text = userText(payload);
+    if (text !== null && stripWhitespace(text).includes(needle)) result.recorded = true;
+    return false;
+  }
+  if (payload?.type === 'task_complete') {
+    if (payload?.error?.codex_error_info === 'usage_limit_exceeded') {
+      result.usageLimitMessage = String(payload.error.message ?? 'usage limit exceeded');
+    }
+    result.settled = true;
+    return true;
+  }
+  // Any completed non-user item means the model answered: the turn is working, not refused.
+  if (payload?.type === 'item_completed' && payload?.item?.type && payload.item.type !== 'UserMessage') {
+    result.settled = true;
+    return true;
+  }
+  return false;
+}
+
+export interface RolloutSubmissionWatch {
+  /** What the transcript has shown so far; null when no transcript can be found. */
+  poll(): RolloutSubmission | null;
+}
+
+const RELOCATE_EVERY_MS = 30_000;
+
+/**
+ * One submission followed INCREMENTALLY: each poll reads only what codex appended since the
+ * last one, and evidence already seen (recorded, refused, settled) is kept. A one-shot tail
+ * read cannot do this: a long turn that writes more than the tail bound between two audit
+ * passes pushes the user message out of the window, and a recorded-then-refused prompt
+ * reads as never received (Codex review, PR #60). Until the prompt is recorded the watch
+ * re-locates the session (at most every 30 s) in case codex moved to a new rollout.
+ */
+export function watchRolloutSubmission(
+  locate: () => string | null,
+  prompt: string,
+  sinceMs: number,
+  start: { file: string | null; offset: number | undefined } = { file: null, offset: undefined },
+  now: () => number = Date.now,
+): RolloutSubmissionWatch {
+  const needle = stripWhitespace(prompt);
+  const cutoff = sinceMs - CLOCK_SLACK_MS;
+  const result: RolloutSubmission = { recorded: false, usageLimitMessage: null, settled: false };
+  let file = start.file;
+  let cursor: number | undefined = start.file ? start.offset : undefined;
+  let carry: Buffer = Buffer.alloc(0);
+  let lastLocateMs = start.file ? now() : -Infinity;
+
+  return {
+    poll() {
+      if (!needle || result.settled) return { ...result };
+      if (!result.recorded && now() - lastLocateMs >= RELOCATE_EVERY_MS) {
+        lastLocateMs = now();
+        const located = locate();
+        if (located && located !== file) {
+          file = located;
+          cursor = undefined;
+        }
+      }
+      if (!file) return null;
+      const size = fs.statSync(file).size;
+      if (cursor !== undefined && cursor > size) cursor = undefined; // replaced or truncated
+      let skipPartial = false;
+      if (cursor === undefined) {
+        cursor = Math.max(0, size - TAIL_READ_BYTES);
+        skipPartial = cursor > 0;
+        carry = Buffer.alloc(0);
+      }
+      const fd = fs.openSync(file, 'r');
+      try {
+        while (cursor < size) {
+          const chunk = Buffer.alloc(Math.min(TAIL_READ_BYTES, size - cursor));
+          const n = fs.readSync(fd, chunk, 0, chunk.length, cursor);
+          if (n <= 0) break;
+          cursor += n;
+          let buf = Buffer.concat([carry, chunk.subarray(0, n)]);
+          if (skipPartial) {
+            const first = buf.indexOf(0x0a);
+            if (first < 0) {
+              carry = Buffer.alloc(0);
+              continue;
+            }
+            buf = buf.subarray(first + 1);
+            skipPartial = false;
+          }
+          const last = buf.lastIndexOf(0x0a);
+          carry = Buffer.from(buf.subarray(last + 1)); // an unfinished line waits for the next poll
+          if (last < 0) continue;
+          for (const line of buf.subarray(0, last).toString('utf8').split('\n')) {
+            if (applyLine(result, line, needle, cutoff)) return { ...result };
+          }
+        }
+      } finally {
+        fs.closeSync(fd);
+      }
+      return { ...result };
+    },
+  };
 }

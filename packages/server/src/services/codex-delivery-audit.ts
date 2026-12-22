@@ -15,7 +15,7 @@
  * 2026-12-22: Jeremy's Buzz message sat in Eli's composer from 00:18 to 08:59 ET. The wrapper
  * had logged it `confirmed` and nothing ever looked again.
  */
-import type { RolloutSubmission } from './codex-rollout.js';
+import type { RolloutSubmission, RolloutSubmissionWatch } from './codex-rollout.js';
 
 export interface AuditedSubmission {
   prompt: string;
@@ -26,8 +26,12 @@ export interface AuditedSubmission {
 
 export interface CodexDeliveryAuditOptions {
   now?: () => number;
-  /** The transcript's view of this submission; null = transcript unavailable (stop tracking). */
-  inspect: (prompt: string, sinceMs: number) => RolloutSubmission | null;
+  /**
+   * The transcript's view of this submission; null = transcript unavailable (stop tracking).
+   * `watch` is the incremental watch handed over at track time, so evidence seen before a long
+   * turn floods the transcript is never lost (Codex review, PR #60).
+   */
+  inspect: (submission: AuditedSubmission, watch: RolloutSubmissionWatch | undefined) => RolloutSubmission | null;
   /** true = the composer visibly holds this prompt. */
   composerHolds: (prompt: string) => boolean;
   isIdle: () => boolean | Promise<boolean>;
@@ -46,7 +50,7 @@ export interface CodexDeliveryAuditOptions {
 }
 
 export interface CodexDeliveryAudit {
-  track(prompt: string, sinceMs: number, label: string, id: string): void;
+  track(prompt: string, sinceMs: number, label: string, id: string, watch?: RolloutSubmissionWatch): void;
   check(): Promise<void>;
   size(): number;
 }
@@ -55,6 +59,7 @@ interface Pending extends AuditedSubmission {
   nudged: boolean;
   /** When codex was first seen idle with this still unrecorded; reset whenever it is busy. */
   idleSinceMs: number | null;
+  watch: RolloutSubmissionWatch | undefined;
 }
 
 export function createCodexDeliveryAudit(options: CodexDeliveryAuditOptions): CodexDeliveryAudit {
@@ -78,12 +83,12 @@ export function createCodexDeliveryAudit(options: CodexDeliveryAuditOptions): Co
   };
 
   return {
-    track(prompt, sinceMs, label, id) {
+    track(prompt, sinceMs, label, id, watch) {
       if (pending.length >= maxTracked) {
         const dropped = pending.shift()!;
         log(`codex delivery audit full; stopped tracking ${dropped.label} ${dropped.id}`);
       }
-      pending.push({ prompt, sinceMs, label, id, nudged: false, idleSinceMs: null });
+      pending.push({ prompt, sinceMs, label, id, nudged: false, idleSinceMs: null, watch });
       log(`codex delivery audit tracking ${label} ${id} (outcome not yet in transcript)`);
     },
     async check() {
@@ -92,7 +97,7 @@ export function createCodexDeliveryAudit(options: CodexDeliveryAuditOptions): Co
       for (const entry of [...pending]) {
         const t = now();
         const age = t - entry.sinceMs;
-        const state = options.inspect(entry.prompt, entry.sinceMs);
+        const state = options.inspect({ prompt: entry.prompt, sinceMs: entry.sinceMs, label: entry.label, id: entry.id }, entry.watch);
         if (state === null) {
           drop(entry);
           log(`codex delivery audit: transcript unavailable; stopped tracking ${entry.label} ${entry.id}`);

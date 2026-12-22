@@ -20,7 +20,7 @@ import { createCodexInjectionGate, CodexInjectionDeferredError, CodexUsageLimite
 import { createStdinGate } from './services/runtime-stdin-gate.js';
 import { submitRuntimePrompt, type SubmitOutcome } from './services/runtime-pty.js';
 import { codexPromptLeftComposer, codexSubmissionState } from './services/codex-composer.js';
-import { createCodexRolloutLocator, inspectRolloutSubmission, rolloutSize } from './services/codex-rollout.js';
+import { createCodexRolloutLocator, inspectRolloutSubmission, rolloutSize, watchRolloutSubmission } from './services/codex-rollout.js';
 import { createCodexUsageLimitHold } from './services/codex-usage-limit.js';
 import { createCodexDeliveryAudit } from './services/codex-delivery-audit.js';
 import { createCodexRedelivery } from './services/codex-redelivery.js';
@@ -153,19 +153,23 @@ const usageWatchMs = Number(process.env.CODEX_WRAPPER_USAGE_LIMIT_WATCH_MS ?? '6
 async function followCodexSubmission(prompt: string, sub: CodexSubmission, label: string, id: string): Promise<string | null> {
   if (!sub.rollout) return null;
   const deadline = Date.now() + usageWatchMs;
+  // One incremental watch from the pre-submit offset, handed on to the audit with what it has
+  // seen, so a later flood of transcript cannot erase this submission's receipt or refusal.
+  const watch = watchRolloutSubmission(locateRollout, prompt, sub.sinceMs, { file: sub.rollout, offset: sub.offset });
   for (;;) {
     let state;
     try {
-      state = inspectRolloutSubmission(sub.rollout, prompt, sub.sinceMs, sub.offset);
+      state = watch.poll();
     } catch (error) {
       appendRuntimeLog(`codex rollout read failed: ${String(error)}`);
       return null;
     }
+    if (!state) return null;
     if (state.usageLimitMessage) return state.usageLimitMessage;
     if (state.recorded && state.settled) return null;
     if (Date.now() >= deadline) {
       // Outcome unknown (queued, or recorded but not yet answered): follow it to the end.
-      deliveryAudit.track(prompt, sub.sinceMs, label, id);
+      deliveryAudit.track(prompt, sub.sinceMs, label, id, watch);
       return null;
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
@@ -279,11 +283,10 @@ const usageHold = createCodexUsageLimitHold({
 
 const deliveryAudit = createCodexDeliveryAudit({
   log: appendRuntimeLog,
-  inspect: (prompt, sinceMs) => {
-    const rollout = locateRollout();
-    if (!rollout) return null;
+  inspect: (_submission, watch) => {
+    if (!watch) return null;
     try {
-      return inspectRolloutSubmission(rollout, prompt, sinceMs);
+      return watch.poll();
     } catch (error) {
       appendRuntimeLog(`codex rollout read failed: ${String(error)}`);
       return null;

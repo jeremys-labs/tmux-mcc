@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createCodexRolloutLocator, inspectRolloutSubmission, parseRolloutMeta, rolloutSize } from './codex-rollout.js';
+import { createCodexRolloutLocator, inspectRolloutSubmission, parseRolloutMeta, rolloutSize, watchRolloutSubmission } from './codex-rollout.js';
 
 // Shapes copied from Eli's rollout (codex-cli 0.177.4), 2026-12-21/22, trimmed to the fields read.
 const LIMIT_TEXT = 'You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 11:11 PM.';
@@ -140,5 +140,71 @@ describe('createCodexRolloutLocator', () => {
     rollout('2026/12/22/rollout-other.jsonl', '/somewhere/else', T0);
     expect(createCodexRolloutLocator(dir, '/nope').locate()).toBeNull();
     expect(createCodexRolloutLocator(path.join(dir, 'missing'), '/nope').locate()).toBeNull();
+  });
+});
+
+describe('watchRolloutSubmission', () => {
+  const FLOOD = 5 * 1024 * 1024; // past the 4 MiB tail bound
+  const flood = (ms: number) => JSON.stringify({ timestamp: at(ms), type: 'response_item', payload: { type: 'function_call_output', output: 'x'.repeat(FLOOD) } });
+  const append = (file: string, lines: string[]) => fs.appendFileSync(file, lines.join('\n') + '\n');
+  const pinned = (file: string | null) => () => file;
+
+  it('a refusal already seen survives a later flood past the tail bound (Codex repro, PR #60)', () => {
+    const file = write([meta('/a')]);
+    const w = watchRolloutSubmission(pinned(file), PROMPT, T0, { file, offset: rolloutSize(file) });
+    append(file, [started(T0 + 100), user(T0 + 200, PROMPT), limitFail(T0 + 900)]);
+    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, settled: true });
+    append(file, [flood(T0 + 2000)]);
+    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, settled: true });
+    expect(inspectRolloutSubmission(file, PROMPT, T0).recorded).toBe(false); // what the one-shot read sees
+  });
+
+  it('recorded before a flood, refused after it: the refusal still lands on this submission', () => {
+    const file = write([meta('/a')]);
+    const w = watchRolloutSubmission(pinned(file), PROMPT, T0, { file, offset: rolloutSize(file) });
+    append(file, [started(T0 + 100), user(T0 + 200, PROMPT), userItem(T0 + 210)]);
+    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: null, settled: false });
+    append(file, [flood(T0 + 2000), limitFail(T0 + 3000)]);
+    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: LIMIT_TEXT, settled: true });
+  });
+
+  it('a flood between submit and the first poll is read through, not skipped', () => {
+    const file = write([meta('/a')]);
+    const w = watchRolloutSubmission(pinned(file), PROMPT, T0, { file, offset: rolloutSize(file) });
+    append(file, [started(T0 + 100), user(T0 + 200, PROMPT), flood(T0 + 300), limitFail(T0 + 900)]);
+    expect(w.poll()?.usageLimitMessage).toBe(LIMIT_TEXT);
+  });
+
+  it('a line still being written is read once it is finished', () => {
+    const file = write([meta('/a')]);
+    const w = watchRolloutSubmission(pinned(file), PROMPT, T0, { file, offset: rolloutSize(file) });
+    const line = user(T0 + 200, PROMPT);
+    fs.appendFileSync(file, line.slice(0, 40));
+    expect(w.poll()?.recorded).toBe(false);
+    fs.appendFileSync(file, line.slice(40) + '\n');
+    expect(w.poll()?.recorded).toBe(true);
+  });
+
+  it('not yet recorded and codex moved to a new rollout: it is found there', () => {
+    const a = write([meta('/a')], 'rollout-a.jsonl');
+    let current = a;
+    let now = 0;
+    const w = watchRolloutSubmission(() => current, PROMPT, T0, { file: a, offset: rolloutSize(a) }, () => now);
+    expect(w.poll()?.recorded).toBe(false);
+    current = write([meta('/a'), user(T0 + 200, PROMPT), reasoning(T0 + 300)], 'rollout-b.jsonl');
+    expect(w.poll()?.recorded).toBe(false); // re-locates at most every 30 s
+    now += 30_000;
+    expect(w.poll()).toEqual({ recorded: true, usageLimitMessage: null, settled: true });
+  });
+
+  it('a file truncated below the read position is re-read from its tail', () => {
+    const file = write([meta('/a'), started(T0 - 5000), done(T0 - 4000)]);
+    const w = watchRolloutSubmission(pinned(file), PROMPT, T0, { file, offset: rolloutSize(file) });
+    write([user(T0 + 200, PROMPT)]);
+    expect(w.poll()?.recorded).toBe(true);
+  });
+
+  it('no transcript at all reads as unavailable', () => {
+    expect(watchRolloutSubmission(pinned(null), PROMPT, T0).poll()).toBeNull();
   });
 });
