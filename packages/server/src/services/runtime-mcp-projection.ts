@@ -48,12 +48,21 @@ function readMcpConfig(mcpPath: string): McpConfig {
   }
 }
 
+export const MCP_REMOTE_SPEC = 'mcp-remote@0.19.1';
+
 function writeExecutable(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, content, { mode: 0o755 });
   fs.chmodSync(filePath, 0o755);
 }
 
+// Keys travel as HEADERS, never argv (OB1 key rotation, isla msg_cf7a7254; eli msg_92551d6a).
+// The --header values are SINGLE-QUOTED so argv carries the literal `${OB1_BRAIN_KEY}`
+// placeholder; mcp-remote 0.19.1 expands it from its own environment (substituteEnvVars) and
+// logs header names only. Only the two OB1_* keys are exported: the sourced files' other values
+// stay shell variables. mcp-remote is pinned and resolved --offline from the npm cache
+// (content-addressed, sha512-checked), so launch never installs anything. An empty key refuses
+// to start instead of sending a literal placeholder that the server answers with 401.
 function openBrainWrapper(agent: string, agentsRoot: string, openBrainRoot: string): string {
   return [
     '#!/usr/bin/env zsh',
@@ -62,10 +71,15 @@ function openBrainWrapper(agent: string, agentsRoot: string, openBrainRoot: stri
     `source ${openBrainRoot}/credentials/ob1.env`,
     `source ${agentsRoot}/${agent}/.open-brain/memory.env`,
     '',
-    `MCP_ACCESS_KEY="$(head -n 1 ${openBrainRoot}/credentials/mcp-access-key.txt | tr -d '\\n')"`,
-    'URL="${SUPABASE_PROJECT_URL}/functions/v1/open-brain-mcp?key=${MCP_ACCESS_KEY}&agent_key=${AGENT_MEMORY_KEY}"',
+    `export OB1_BRAIN_KEY="$(head -n 1 ${openBrainRoot}/credentials/mcp-access-key.txt | tr -d '\\n')"`,
+    'export OB1_AGENT_KEY="${AGENT_MEMORY_KEY:-}"',
+    'if [[ -z "$OB1_BRAIN_KEY" || -z "$OB1_AGENT_KEY" ]]; then',
+    '  print -u2 "open-brain-mcp-wrapper: endpoint key or agent key is empty; refusing to start"',
+    '  exit 78',
+    'fi',
     '',
-    'exec npx -y mcp-remote "$URL"',
+    `exec npx --offline -y ${MCP_REMOTE_SPEC} "\${SUPABASE_PROJECT_URL}/functions/v1/open-brain-mcp" \\`,
+    "  --header 'x-brain-key:${OB1_BRAIN_KEY}' --header 'x-agent-memory-key:${OB1_AGENT_KEY}'",
     '',
   ].join('\n');
 }

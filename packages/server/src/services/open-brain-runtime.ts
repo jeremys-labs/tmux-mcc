@@ -16,6 +16,8 @@ export interface OpenBrainRuntimeConfig {
   agentId: string;
   agentKey?: string;
   endpointUrl: string;
+  /** Endpoint key, sent as the x-brain-key header; never put in the URL. */
+  mcpAccessKey?: string;
   agentMemoryKey: string;
   serviceUrl?: string;
   serviceToken?: string;
@@ -98,12 +100,11 @@ export function resolveOpenBrainRuntimeConfig(agentKey: string): OpenBrainRuntim
   if (!projectUrl || !mcpAccessKey || !agentId || !agentMemoryKey) return null;
 
   const url = new URL('/functions/v1/open-brain-mcp', projectUrl);
-  url.searchParams.set('key', mcpAccessKey);
-  url.searchParams.set('agent_key', agentMemoryKey);
   return {
     agentId,
     agentKey,
     endpointUrl: url.toString(),
+    mcpAccessKey,
     agentMemoryKey,
     serviceUrl,
     serviceToken,
@@ -127,9 +128,7 @@ export function resolveOpenBrainGroomingConfig(): OpenBrainRuntimeConfig | null 
   if (!projectUrl || !mcpAccessKey || !agentId || !agentMemoryKey) return null;
 
   const url = new URL('/functions/v1/open-brain-mcp', projectUrl);
-  url.searchParams.set('key', mcpAccessKey);
-  url.searchParams.set('agent_key', agentMemoryKey);
-  return { agentId, endpointUrl: url.toString(), agentMemoryKey };
+  return { agentId, endpointUrl: url.toString(), mcpAccessKey, agentMemoryKey };
 }
 
 function parseMcpResponse(raw: string): ToolCallResult {
@@ -212,6 +211,7 @@ export async function callOpenBrainTool(
         headers: {
           Accept: 'application/json, text/event-stream',
           'Content-Type': 'application/json',
+          ...(config.mcpAccessKey ? { 'x-brain-key': config.mcpAccessKey } : {}),
           'x-agent-memory-key': config.agentMemoryKey,
         },
         body: JSON.stringify({
