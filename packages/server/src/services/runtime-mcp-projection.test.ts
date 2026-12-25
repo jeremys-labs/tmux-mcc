@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { execFileSync, spawn, spawnSync } from 'child_process';
 import { afterEach, describe, expect, it } from 'vitest';
-import { MCP_REMOTE_SPEC, projectRuntimeMcpServers } from './runtime-mcp-projection.js';
+import { DEFAULT_MCP_REMOTE_ROOT, MCP_REMOTE_ENTRY_REL, projectRuntimeMcpServers } from './runtime-mcp-projection.js';
 
 function writeJson(filePath: string, value: unknown): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -76,25 +76,32 @@ describe('runtime MCP projection', () => {
   });
 
   // OB1 key rotation (isla msg_cf7a7254; eli msg_92551d6a item 1): keys must never reach argv.
-  // These tests RUN the generated wrapper against a stub `npx` that records its argv and spawns a
+  // These tests RUN the generated wrapper against a stub `node` that records its argv and spawns a
   // child, then read argv for the wrapper's WHOLE process tree -- only that tree, never ps -A args,
   // because other processes' argv on this Mac carries real keys.
   const DUMMY_BRAIN = 'dummy-brain-key-91c4e2';
   const DUMMY_AGENT = 'dummy-agent-key-5b07aa';
   const DUMMY_SERVICE = 'dummy-service-key-0de1f3';
 
-  function wrapperFixture(agentKeyLine: string) {
+  function wrapperFixture(agentKeyLine: string, opts: { vendored?: boolean } = {}) {
     const fixture = makeFixture();
+    // A stand-in vendored mcp-remote root: the wrapper only checks the entry file exists, then
+    // runs `node <entry>`, and `node` is the stub below.
+    const mcpRemoteRoot = path.join(fixture.agentDir, 'vendor-mcp-remote');
+    if (opts.vendored !== false) {
+      fs.mkdirSync(path.dirname(path.join(mcpRemoteRoot, MCP_REMOTE_ENTRY_REL)), { recursive: true });
+      fs.writeFileSync(path.join(mcpRemoteRoot, MCP_REMOTE_ENTRY_REL), '// stand-in\n');
+    }
     fs.writeFileSync(path.join(fixture.openBrainRoot, 'credentials', 'mcp-access-key.txt'), `${DUMMY_BRAIN}\nstray-line\n`);
     // ob1.env also holds the Supabase service key; it must stay a shell variable, not reach mcp-remote's env.
     fs.appendFileSync(path.join(fixture.openBrainRoot, 'credentials', 'ob1.env'), `SUPABASE_SECRET_KEY=${DUMMY_SERVICE}\n`);
     fs.mkdirSync(path.join(fixture.agentDir, '.open-brain'), { recursive: true });
     fs.writeFileSync(path.join(fixture.agentDir, '.open-brain', 'memory.env'), `AGENT_MEMORY_AGENT_ID=hercule\n${agentKeyLine}\n`);
-    projectRuntimeMcpServers(fixture);
+    projectRuntimeMcpServers({ ...fixture, mcpRemoteRoot });
     const stubBin = path.join(fixture.agentDir, 'stub-bin');
-    const record = path.join(fixture.agentDir, 'npx-record');
+    const record = path.join(fixture.agentDir, 'node-record');
     fs.mkdirSync(stubBin, { recursive: true });
-    fs.writeFileSync(path.join(stubBin, 'npx'), [
+    fs.writeFileSync(path.join(stubBin, 'node'), [
       '#!/bin/sh',
       `{ for a in "$@"; do printf '%s\\n' "$a"; done; printf 'ENV_BRAIN=%s\\nENV_AGENT=%s\\nENV_SERVICE=%s\\n' "$OB1_BRAIN_KEY" "$OB1_AGENT_KEY" "\${SUPABASE_SECRET_KEY:-}"; } > "${record}.tmp"`,
       'sleep 30 &',
@@ -102,7 +109,7 @@ describe('runtime MCP projection', () => {
       'wait',
       '',
     ].join('\n'), { mode: 0o755 });
-    return { fixture, stubBin, record, wrapper: path.join(fixture.agentDir, 'bin', 'open-brain-mcp-wrapper') };
+    return { fixture, stubBin, record, mcpRemoteRoot, wrapper: path.join(fixture.agentDir, 'bin', 'open-brain-mcp-wrapper') };
   }
 
   function descendants(root: number): number[] {
@@ -119,7 +126,7 @@ describe('runtime MCP projection', () => {
   }
 
   it('the generated wrapper puts NO key in argv anywhere in its process tree (dummy keys, run for real)', async () => {
-    const { stubBin, record, wrapper } = wrapperFixture(`AGENT_MEMORY_KEY=${DUMMY_AGENT}`);
+    const { stubBin, record, mcpRemoteRoot, wrapper } = wrapperFixture(`AGENT_MEMORY_KEY=${DUMMY_AGENT}`);
     const child = spawn(wrapper, [], { detached: true, stdio: 'ignore', env: { ...process.env, PATH: `${stubBin}:${process.env.PATH}` } });
     try {
       for (let i = 0; i < 100 && !fs.existsSync(record); i++) await new Promise((r) => setTimeout(r, 50));
@@ -131,9 +138,8 @@ describe('runtime MCP projection', () => {
       expect(argv.includes(DUMMY_AGENT)).toBe(false);
 
       const lines = fs.readFileSync(record, 'utf8').trim().split('\n');
-      // The pin is the property, so it is spelled out here, not read back from the constant.
-      expect(lines.slice(0, 4)).toEqual(['--offline', '-y', 'mcp-remote@0.19.1', 'https://example.supabase.co/functions/v1/open-brain-mcp']);
-      expect(MCP_REMOTE_SPEC).toBe('mcp-remote@0.19.1');
+      // node runs the vendored entry directly: no npx, no npm cache.
+      expect(lines.slice(0, 2)).toEqual([path.join(mcpRemoteRoot, 'node_modules/mcp-remote/dist/proxy.js'), 'https://example.supabase.co/functions/v1/open-brain-mcp']);
       expect(lines).toContain('x-brain-key:${OB1_BRAIN_KEY}');
       expect(lines).toContain('x-agent-memory-key:${OB1_AGENT_KEY}');
       expect(lines.join('\n').includes('key=')).toBe(false);
@@ -147,7 +153,33 @@ describe('runtime MCP projection', () => {
     }
   });
 
-  it('the generated wrapper refuses to start when the agent key is empty, and never calls npx', () => {
+  it('the generated wrapper refuses to start when the vendored mcp-remote is missing, and never runs node', () => {
+    const { stubBin, record, wrapper } = wrapperFixture(`AGENT_MEMORY_KEY=${DUMMY_AGENT}`, { vendored: false });
+    const run = spawnSync(wrapper, [], { encoding: 'utf8', env: { ...process.env, PATH: `${stubBin}:${process.env.PATH}` } });
+    expect(run.status).toBe(78);
+    expect(run.stderr).toContain('vendored mcp-remote missing');
+    expect(fs.existsSync(record)).toBe(false);
+  });
+
+  it('pins the vendored copy: default root, vendor script version and lockfile all say 0.19.1', () => {
+    // The pin is the property, so it is spelled out here, not read back from the constant.
+    expect(DEFAULT_MCP_REMOTE_ROOT).toBe('/Volumes/Repo-Drive/services/mcp-remote-0.19.1');
+    const repo = path.resolve(__dirname, '../../../..');
+    const script = fs.readFileSync(path.join(repo, 'scripts/vendor-mcp-remote.sh'), 'utf8');
+    expect(script).toContain('VERSION=0.19.1');
+    expect(script).toContain('npm ci --offline --ignore-scripts');
+    const lock = JSON.parse(fs.readFileSync(path.join(repo, 'scripts/vendor/mcp-remote/package-lock.json'), 'utf8'));
+    expect(lock.packages['node_modules/mcp-remote'].version).toBe('0.19.1');
+    for (const [name, entry] of Object.entries(lock.packages as Record<string, { resolved?: string; integrity?: string; hasInstallScript?: boolean }>)) {
+      if (!name) continue;
+      expect(entry.resolved?.startsWith('https://registry.npmjs.org/'), name).toBe(true);
+      expect(entry.integrity?.startsWith('sha512-'), name).toBe(true);
+      expect(entry.hasInstallScript ?? false, name).toBe(false);
+    }
+    expect(fs.readFileSync(path.join(repo, 'scripts/vendor/mcp-remote/TREE_SHA256'), 'utf8').trim()).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('the generated wrapper refuses to start when the agent key is empty, and never calls node', () => {
     const { stubBin, record, wrapper } = wrapperFixture('AGENT_MEMORY_KEY=');
     const run = spawnSync(wrapper, [], { encoding: 'utf8', env: { ...process.env, PATH: `${stubBin}:${process.env.PATH}` } });
     expect(run.status).toBe(78);
