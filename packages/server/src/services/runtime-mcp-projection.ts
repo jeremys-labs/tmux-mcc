@@ -18,6 +18,7 @@ export type RuntimeMcpProjectionInput = {
   agentDir: string;
   agentsRoot?: string;
   openBrainRoot?: string;
+  mcpRemoteRoot?: string;
 };
 
 export type RuntimeMcpProjectionResult = {
@@ -48,7 +49,11 @@ function readMcpConfig(mcpPath: string): McpConfig {
   }
 }
 
-export const MCP_REMOTE_SPEC = 'mcp-remote@0.19.1';
+// Vendored mcp-remote, built and verified by scripts/vendor-mcp-remote.sh (pinned version + tree
+// hash committed in scripts/vendor/mcp-remote/). Outside the npm cache, so an `npm cache clean`
+// cannot strip every agent's memory tools at its next launch (isla msg_e75c63b6, eli msg_14e4f95d).
+export const DEFAULT_MCP_REMOTE_ROOT = '/Volumes/Repo-Drive/services/mcp-remote-0.19.1';
+export const MCP_REMOTE_ENTRY_REL = 'node_modules/mcp-remote/dist/proxy.js';
 
 function writeExecutable(filePath: string, content: string): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -60,10 +65,10 @@ function writeExecutable(filePath: string, content: string): void {
 // The --header values are SINGLE-QUOTED so argv carries the literal `${OB1_BRAIN_KEY}`
 // placeholder; mcp-remote 0.19.1 expands it from its own environment (substituteEnvVars) and
 // logs header names only. Only the two OB1_* keys are exported: the sourced files' other values
-// stay shell variables. mcp-remote is pinned and resolved --offline from the npm cache
-// (content-addressed, sha512-checked), so launch never installs anything. An empty key refuses
-// to start instead of sending a literal placeholder that the server answers with 401.
-function openBrainWrapper(agent: string, agentsRoot: string, openBrainRoot: string): string {
+// stay shell variables. mcp-remote is the VENDORED copy run with node directly: no npx, no npm
+// cache, no network. A missing copy or an empty key refuses to start (exit 78) instead of
+// starting without tools or sending a literal placeholder that the server answers with 401.
+function openBrainWrapper(agent: string, agentsRoot: string, openBrainRoot: string, mcpRemoteRoot: string): string {
   return [
     '#!/usr/bin/env zsh',
     'set -euo pipefail',
@@ -78,7 +83,13 @@ function openBrainWrapper(agent: string, agentsRoot: string, openBrainRoot: stri
     '  exit 78',
     'fi',
     '',
-    `exec npx --offline -y ${MCP_REMOTE_SPEC} "\${SUPABASE_PROJECT_URL}/functions/v1/open-brain-mcp" \\`,
+    `MCP_REMOTE_ENTRY=${mcpRemoteRoot}/${MCP_REMOTE_ENTRY_REL}`,
+    'if [[ ! -f "$MCP_REMOTE_ENTRY" ]]; then',
+    '  print -u2 "open-brain-mcp-wrapper: vendored mcp-remote missing at $MCP_REMOTE_ENTRY; refusing to start (scripts/vendor-mcp-remote.sh install)"',
+    '  exit 78',
+    'fi',
+    '',
+    `exec node "$MCP_REMOTE_ENTRY" "\${SUPABASE_PROJECT_URL}/functions/v1/open-brain-mcp" \\`,
     "  --header 'x-brain-key:${OB1_BRAIN_KEY}' --header 'x-agent-memory-key:${OB1_AGENT_KEY}'",
     '',
   ].join('\n');
@@ -110,6 +121,7 @@ function shouldProjectBlueBubbles(agent: string): boolean {
 export function projectRuntimeMcpServers(input: RuntimeMcpProjectionInput): RuntimeMcpProjectionResult {
   const agentsRoot = input.agentsRoot ?? DEFAULT_AGENTS_ROOT;
   const openBrainRoot = input.openBrainRoot ?? DEFAULT_OPEN_BRAIN_ROOT;
+  const mcpRemoteRoot = input.mcpRemoteRoot ?? DEFAULT_MCP_REMOTE_ROOT;
   const blueBubblesRoot = process.env.BLUEBUBBLES_CHANNEL_ROOT ?? DEFAULT_BLUEBUBBLES_ROOT;
   const blueBubblesStateDir = process.env.BLUEBUBBLES_STATE_DIR ?? DEFAULT_BLUEBUBBLES_STATE_DIR;
   const mcpPath = path.join(input.agentDir, '.mcp.json');
@@ -127,7 +139,7 @@ export function projectRuntimeMcpServers(input: RuntimeMcpProjectionInput): Runt
   const openBrainAccessKeyPath = path.join(openBrainRoot, 'credentials', 'mcp-access-key.txt');
   if (fileExists(openBrainMemoryPath) && fileExists(openBrainEnvPath) && fileExists(openBrainAccessKeyPath)) {
     const wrapperPath = path.join(input.agentDir, 'bin', 'open-brain-mcp-wrapper');
-    writeExecutable(wrapperPath, openBrainWrapper(input.agent, agentsRoot, openBrainRoot));
+    writeExecutable(wrapperPath, openBrainWrapper(input.agent, agentsRoot, openBrainRoot, mcpRemoteRoot));
     mcpServers[OPEN_BRAIN_SERVER_NAME] = {
       command: wrapperPath,
       type: 'stdio',
