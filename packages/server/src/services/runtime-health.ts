@@ -1105,7 +1105,7 @@ function unresolvedRawCapture(row: ThoughtRow): boolean {
   return row.metadata?.scope === 'raw_capture' && !row.metadata.grooming_status;
 }
 
-async function probeOpenBrainSearch(agent: string, timeoutMs: number): Promise<HealthCheck> {
+export async function probeOpenBrainSearch(agent: string, timeoutMs: number): Promise<HealthCheck> {
   const config = resolveOpenBrainRuntimeConfig(agent);
   if (!config) return check('unknown', 'OB1 runtime config missing; search not attempted');
   const controller = new AbortController();
@@ -1117,6 +1117,7 @@ async function probeOpenBrainSearch(agent: string, timeoutMs: number): Promise<H
       headers: {
         Accept: 'application/json, text/event-stream',
         'Content-Type': 'application/json',
+        ...(config.mcpAccessKey ? { 'x-brain-key': config.mcpAccessKey } : {}),
         'x-agent-memory-key': config.agentMemoryKey,
       },
       body: JSON.stringify({

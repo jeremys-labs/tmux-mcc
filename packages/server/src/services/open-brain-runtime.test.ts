@@ -9,6 +9,7 @@ import {
   captureClaudePromptEvent,
   captureDiscordInboxEntry,
   formatStartupMemoryForCodex,
+  resolveOpenBrainGroomingConfig,
   resolveOpenBrainRuntimeConfig,
 } from './open-brain-runtime.js';
 
@@ -42,8 +43,45 @@ describe('open brain runtime', () => {
 
     expect(config?.agentId).toBe('eli');
     expect(config?.endpointUrl).toContain('https://example.supabase.co/functions/v1/open-brain-mcp');
-    expect(config?.endpointUrl).toContain('key=mcp-secret');
-    expect(config?.endpointUrl).toContain('agent_key=agent-secret');
+    // Keys travel as headers, never in the URL (OB1 key rotation): Kong logs the full URI.
+    expect(config?.endpointUrl).toBe('https://example.supabase.co/functions/v1/open-brain-mcp');
+    expect(config?.mcpAccessKey).toBe('mcp-secret');
+    expect(config?.agentMemoryKey).toBe('agent-secret');
+  });
+
+  it('grooming config also keeps both keys out of the URL', () => {
+    const openBrainEnvPath = path.join(tmpDir, 'ob1.env');
+    const accessKeyPath = path.join(tmpDir, 'mcp-key.txt');
+    fs.writeFileSync(openBrainEnvPath, 'SUPABASE_PROJECT_URL=https://example.supabase.co\n');
+    fs.writeFileSync(accessKeyPath, 'mcp-secret\n');
+    process.env.OPEN_BRAIN_ENV_PATH = openBrainEnvPath;
+    process.env.OPEN_BRAIN_ACCESS_KEY_PATH = accessKeyPath;
+    process.env.OPEN_BRAIN_GROOMING_AGENT_MEMORY_KEY = 'grooming-secret';
+
+    const config = resolveOpenBrainGroomingConfig();
+
+    expect(config?.endpointUrl).toBe('https://example.supabase.co/functions/v1/open-brain-mcp');
+    expect(config?.mcpAccessKey).toBe('mcp-secret');
+    expect(config?.agentMemoryKey).toBe('grooming-secret');
+  });
+
+  it('sends the endpoint key as x-brain-key and keeps the request URL key-free', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => 'data: {"result":{"content":[{"type":"text","text":"ok"}]},"jsonrpc":"2.0","id":1}\n\n',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await callOpenBrainTool(
+      { agentId: 'eli', endpointUrl: 'https://example.test/open-brain', mcpAccessKey: 'mcp-secret', agentMemoryKey: 'agent-secret' },
+      'search_agent_memory',
+      { query: 'x' },
+    );
+
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('https://example.test/open-brain');
+    expect(init.headers['x-brain-key']).toBe('mcp-secret');
+    expect(init.headers['x-agent-memory-key']).toBe('agent-secret');
   });
 
   it('resolves service-only config without exposing per-agent credentials to the client', () => {
