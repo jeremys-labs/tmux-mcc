@@ -3,7 +3,13 @@ import { useConnectionStore } from '../stores/connectionStore';
 
 const POLL_INTERVAL_MS = 30_000;
 
-/** Shows the dashboard as connected whenever its own server answers. */
+/** The dashboard is connected whenever its own server answers. */
+export async function checkHealth(): Promise<{ status: 'connected' | 'disconnected'; latency: number }> {
+  const start = Date.now();
+  const ok = await fetch('/api/health').then((res) => res.ok, () => false);
+  return ok ? { status: 'connected', latency: Date.now() - start } : { status: 'disconnected', latency: 0 };
+}
+
 export function useHealthCheck(): void {
   const setGatewayStatus = useConnectionStore((s) => s.setGatewayStatus);
   const setMetrics = useConnectionStore((s) => s.setMetrics);
@@ -11,16 +17,15 @@ export function useHealthCheck(): void {
   useEffect(() => {
     let mounted = true;
 
-    async function checkHealth() {
-      const start = Date.now();
-      const ok = await fetch('/api/health').then((res) => res.ok, () => false);
+    async function poll() {
+      const { status, latency } = await checkHealth();
       if (!mounted) return;
-      setMetrics({ latency: ok ? Date.now() - start : 0 });
-      setGatewayStatus(ok ? 'connected' : 'disconnected');
+      setMetrics({ latency });
+      setGatewayStatus(status);
     }
 
-    checkHealth();
-    const interval = setInterval(checkHealth, POLL_INTERVAL_MS);
+    poll();
+    const interval = setInterval(poll, POLL_INTERVAL_MS);
     return () => {
       mounted = false;
       clearInterval(interval);
