@@ -1,5 +1,4 @@
 import express from 'express';
-import cors from 'cors';
 import fs from 'fs';
 import path from 'path';
 import { createServer } from 'http';
@@ -25,6 +24,7 @@ import { createCronRouter } from './routes/cron.js';
 import { createEventWebhookRouter } from '@agent-comms/event-inbox';
 import { openEventInboxStore } from './services/event-inbox-store.js';
 import { resolveServerHost } from './server-network.js';
+import { checkAccess, loadAccessPolicy, requireAccess } from './request-access.js';
 
 const PORT = parseInt(process.env.SERVER_PORT || '8081', 10);
 const HOST = resolveServerHost();
@@ -80,7 +80,7 @@ const eventInbox = openEventInboxStore(contentRoot);
 
 // Express app
 const app = express();
-app.use(cors());
+const accessPolicy = loadAccessPolicy();
 
 // Event webhooks verify signatures over the raw request body, so they need a JSON parser that
 // captures the raw bytes. Mount it (and the router) before the global JSON parser so the
@@ -95,6 +95,9 @@ app.use(
   }),
   createEventWebhookRouter(eventInbox),
 );
+
+// Everything below needs an allowed caller. The webhooks above carry their own signatures.
+app.use(requireAccess(accessPolicy));
 
 app.use(express.json({ limit: '10mb' }));
 
@@ -147,6 +150,11 @@ app.get('*splat', (_req, res) => {
 const server = createServer(app);
 
 server.on('upgrade', (request, socket, head) => {
+  const decision = checkAccess(request.headers, accessPolicy);
+  if (!decision.ok) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    return;
+  }
   handleUpgrade(request, socket, head as Buffer);
 });
 
