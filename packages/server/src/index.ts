@@ -150,7 +150,7 @@ app.get('*splat', (_req, res) => {
 const server = createServer(app);
 
 server.on('upgrade', (request, socket, head) => {
-  const decision = checkAccess(request.headers, accessPolicy);
+  const decision = checkAccess(request, accessPolicy);
   if (!decision.ok) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
     return;

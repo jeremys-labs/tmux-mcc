@@ -256,7 +256,7 @@ of existing live skills.
 | `AGENTS_DIR` | `~/.tmux-mcc/agents` | Directory containing one subdirectory per agent. Only agents with a matching subdirectory here are shown in the UI. Place `avatar.png` inside each subdirectory for custom avatars. |
 | `TMUX_SESSION` | `agents` | Name of the tmux session your agents run in. All agent windows must be in this session. |
 | `SERVER_PORT` | `8081` | Server listen port |
-| `SERVER_HOST` | `127.0.0.1` | Server listen address. Keep it on loopback: the login check trusts Tailscale Serve's identity header, which anyone could forge on an exposed port |
+| `SERVER_HOST` | `127.0.0.1` | Server listen address. Connections from other machines are refused whatever this is set to; they come in through Tailscale Serve |
 | `DASHBOARD_ALLOWED_LOGINS` | *(nobody)* | Comma-separated Tailscale logins admitted through Tailscale Serve |
 | `DASHBOARD_ALLOWED_HOSTS` | *(none)* | Comma-separated hostnames the dashboard is served under |
 | `CLIENT_PORT` | `3001` | Vite dev server port |
