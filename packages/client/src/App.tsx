@@ -1,11 +1,11 @@
-import { useEffect, lazy, Suspense } from 'react';
+import { lazy, Suspense } from 'react';
 import { Routes, Route, useParams } from 'react-router-dom';
 import { useConfig } from './hooks/useConfig';
+import { useHealthCheck } from './hooks/useHealthCheck';
 import { useAgentStatusStream } from './hooks/useAgentStatusStream';
 import { useSupervisorStatus } from './hooks/useSupervisorStatus';
 import { useUIStore } from './stores/uiStore';
 import { useAgentStore } from './stores/agentStore';
-import { useConnectionStore } from './stores/connectionStore';
 import { AppLayout } from './layouts/AppLayout';
 import { TerminalPanel } from './components/TerminalPanel.js';
 import { ChannelsView } from './components/ChannelsView';
@@ -19,48 +19,11 @@ const OfficeCanvas = lazy(() => import('./canvas/OfficeCanvas').then(m => ({ def
 
 export default function App() {
   useConfig();
+  useHealthCheck();
   useAgentStatusStream();
   useSupervisorStatus();
   const loading = useAgentStore((s) => s.loading);
   const error = useAgentStore((s) => s.error);
-  const setGatewayStatus = useConnectionStore((s) => s.setGatewayStatus);
-  const setMetrics = useConnectionStore((s) => s.setMetrics);
-
-  // Health check poller
-  useEffect(() => {
-    let mounted = true;
-
-    async function checkHealth() {
-      const start = Date.now();
-      try {
-        const res = await fetch('/api/health');
-        const latency = Date.now() - start;
-        if (!res.ok) throw new Error('Health check failed');
-        const data = await res.json();
-        if (!mounted) return;
-        setMetrics({ latency });
-        if (data.gateway === 'connected' || data.gateway === true) {
-          setGatewayStatus('connected');
-        } else if (data.gateway === 'reconnecting') {
-          setGatewayStatus('reconnecting');
-        } else {
-          setGatewayStatus('disconnected');
-        }
-      } catch {
-        if (mounted) {
-          setGatewayStatus('disconnected');
-          setMetrics({ latency: 0 });
-        }
-      }
-    }
-
-    checkHealth();
-    const interval = setInterval(checkHealth, 30_000);
-    return () => {
-      mounted = false;
-      clearInterval(interval);
-    };
-  }, [setGatewayStatus, setMetrics]);
 
   if (loading) {
     return (
