@@ -50,11 +50,13 @@ export default defineConfig({
     }),
   ],
   server: {
-    host: true,
+    // The server trusts connections from this machine, and this proxy is one. Keep it off the network.
+    host: '127.0.0.1',
     port: 3001,
     allowedHosts: ['.ts.net'],
     proxy: {
-      '/api': 'http://localhost:8083',
+      // The string form rewrites Host, which hides the page's real address from the server's check.
+      '/api': { target: 'http://localhost:8083', changeOrigin: false },
       '/ws': { target: 'ws://localhost:8083', ws: true },
     },
   },
