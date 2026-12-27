@@ -293,10 +293,10 @@ describe('open brain grooming review', () => {
       content: index === 2
         ? 'Jeremy approved this shared_team source_of_truth memory.'
         : `Raw capture candidate.\nRoutine related point ${index}.`,
-      metadata: { ...row.metadata, owner_agent: 'eli', project: 'ob1-memory', source_type: 'discord', confidence: 'medium', source_ref: `discord:${index}` },
+      metadata: { ...row.metadata, owner_agent: 'eli', project: 'ob1-memory', source_type: 'agent_mail', confidence: 'medium', source_ref: `mail:${index}` },
     }));
 
-    const classification = classifyRawCaptureCluster({ key: 'eli|ob1-memory|discord', rows });
+    const classification = classifyRawCaptureCluster({ key: 'eli|ob1-memory|agent_mail', rows });
 
     expect(classification.action).toBe('cluster_needs_review');
   });

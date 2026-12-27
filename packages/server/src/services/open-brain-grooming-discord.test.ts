@@ -62,6 +62,14 @@ describe('grooming keeps Discord messages', () => {
     });
   });
 
+  it('asks about only the sensitive message in a group, not the ones around it', async () => {
+    const sensitive = 'Jeremy approved this shared_team rule';
+    const { applied, applyCluster, result } = await groom([['238.0', DROP], [sensitive, { ...SAVE }], ['posted', DROP]]);
+    expect(applyCluster).not.toHaveBeenCalled();
+    expect(applied).toEqual({ '238.0': 'needs_review', [sensitive]: 'needs_review', posted: 'needs_review' });
+    expect(result.reviewCandidates.map((candidate) => candidate.sourceRef)).toEqual(['discord:1']);
+  });
+
   it('still drops the fixed list of plain replies', async () => {
     expect((await groom([['ok', null]])).applied).toEqual({ ok: 'auto_ignore' });
   });

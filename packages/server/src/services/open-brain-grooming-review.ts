@@ -351,6 +351,12 @@ export function classifyRawCaptureCluster(cluster: GroomingCluster): GroomingClu
     return { action: 'cluster_skip', reason: 'cluster has fewer than 3 related captures' };
   }
 
+  // Before every other rule: skipping leaves each message to its own verdict, so one
+  // sensitive message can't pull the rest into the decision digest or drop a saved one.
+  if (cluster.rows.some((row) => sourceType(row) === 'discord')) {
+    return { action: 'cluster_skip', reason: 'Discord messages are judged one by one' };
+  }
+
   const itemClassifications = cluster.rows.map(classifyRawCapture);
   const needsReview = itemClassifications.find((item) => item.action === 'needs_review');
   if (needsReview) {
@@ -379,11 +385,6 @@ export function classifyRawCaptureCluster(cluster: GroomingCluster): GroomingClu
       reason: 'related captures form private-agent context',
       content,
     };
-  }
-
-  // Skipping leaves each message to its own verdict, including any the model would save.
-  if (clusterSource === 'discord') {
-    return { action: 'cluster_skip', reason: 'Discord messages are judged one by one' };
   }
 
   return { action: 'cluster_ignore', reason: 'runtime/status cluster has no durable value' };
