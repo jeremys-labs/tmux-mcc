@@ -1,18 +1,12 @@
 import {
   applyGroomingClassification,
-  applyGroomingClusterClassification,
   classifyRawCapture,
   classifyRawCaptureWithOpenBrain,
-  classifyRawCaptureCluster,
-  clusterSummaryContent,
   fetchRawCapturesByIds,
-  groupRawCaptures,
   isFinalGroomingStatus,
   patchThoughtMetadata,
   reviewedMetadata,
   type GroomingClassification,
-  type GroomingCluster,
-  type GroomingClusterClassification,
   type GroomingReviewRow,
 } from './open-brain-grooming-review.js';
 import {
@@ -34,24 +28,15 @@ export interface GroomingItemPlan {
   classification: GroomingClassification;
 }
 
-export interface GroomingClusterPlan {
-  cluster: GroomingCluster;
-  classification: GroomingClusterClassification;
-}
-
 export interface GroomingActionSummary {
   itemAutoIgnored: number;
   itemAutoPromotedPrivate: number;
   itemAutoPromotedProject: number;
   itemNeedsReview: number;
-  clusterIgnored: number;
-  clusterSkipped: number;
-  clusterAutoPromotedPrivate: number;
-  clusterAutoPromotedProject: number;
-  clusterNeedsReview: number;
 }
 
 export interface GroomingScheduledCandidate {
+  // 'cluster' is only read back: saved digest state can still hold older group candidates.
   kind: 'item' | 'cluster';
   key: string;
   sourceRef: string;
@@ -74,7 +59,6 @@ export interface GroomingScheduledResult {
   generatedAtIso: string;
   rawCaptureCount: number;
   itemPlans: GroomingItemPlan[];
-  clusterPlans: GroomingClusterPlan[];
   summary: GroomingActionSummary;
   reviewCandidates: GroomingScheduledCandidate[];
   classifierFailureCount: number;
@@ -110,7 +94,6 @@ export interface GroomingScheduleDependencies {
   fetchByIds: typeof fetchRawCapturesByIds;
   classifyWithOpenBrain: typeof classifyRawCaptureWithOpenBrain;
   applyItem: typeof applyGroomingClassification;
-  applyCluster: typeof applyGroomingClusterClassification;
   patchMetadata: typeof patchThoughtMetadata;
 }
 
@@ -120,7 +103,6 @@ const defaultDependencies: GroomingScheduleDependencies = {
   fetchByIds: fetchRawCapturesByIds,
   classifyWithOpenBrain: classifyRawCaptureWithOpenBrain,
   applyItem: applyGroomingClassification,
-  applyCluster: applyGroomingClusterClassification,
   patchMetadata: patchThoughtMetadata,
 };
 
@@ -241,18 +223,7 @@ function rowProject(row: GroomingReviewRow): string {
   return typeof row.metadata.project === 'string' ? row.metadata.project : 'unknown-project';
 }
 
-function rowClusterKey(row: GroomingReviewRow): string {
-  const owner = typeof row.metadata.owner_agent === 'string'
-    ? row.metadata.owner_agent
-    : typeof row.metadata.agent_id === 'string'
-      ? row.metadata.agent_id
-      : 'unknown';
-  const project = typeof row.metadata.project === 'string' ? row.metadata.project : 'unknown';
-  const sourceType = typeof row.metadata.source_type === 'string' ? row.metadata.source_type : 'unknown';
-  return [owner, project, sourceType].join('|');
-}
-
-function recommendedAction(kind: 'item' | 'cluster', project: string, reason: string): string {
+function recommendedAction(project: string, reason: string): string {
   if (reason.includes('shared/team')) {
     return project && project !== 'agent-runtime'
       ? `Promote to project memory unless this is approved team truth; do not promote shared_team from this digest alone.`
@@ -260,7 +231,7 @@ function recommendedAction(kind: 'item' | 'cluster', project: string, reason: st
   }
 
   if (project && project !== 'agent-runtime') {
-    return `Promote ${kind} to project memory.`;
+    return 'Promote item to project memory.';
   }
 
   return `Promote to private_agent only if durable; otherwise ignore.`;
@@ -294,11 +265,6 @@ function formatSummary(summary: GroomingActionSummary): string[] {
     `Item auto-promoted private: ${summary.itemAutoPromotedPrivate}`,
     `Item auto-promoted project: ${summary.itemAutoPromotedProject}`,
     `Item needs review: ${summary.itemNeedsReview}`,
-    `Cluster ignored: ${summary.clusterIgnored}`,
-    `Cluster skipped: ${summary.clusterSkipped}`,
-    `Cluster auto-promoted private: ${summary.clusterAutoPromotedPrivate}`,
-    `Cluster auto-promoted project: ${summary.clusterAutoPromotedProject}`,
-    `Cluster needs review: ${summary.clusterNeedsReview}`,
   ];
 }
 
@@ -358,26 +324,13 @@ export async function pruneResolvedReviewCandidates(
   });
 }
 
-function clusterHandled(plan: GroomingClusterPlan): boolean {
-  return plan.classification.action !== 'cluster_skip';
-}
-
-function itemHandledByCluster(itemPlan: GroomingItemPlan, clusterPlansByKey: Map<string, GroomingClusterPlan>): boolean {
-  const clusterPlan = clusterPlansByKey.get(rowClusterKey(itemPlan.row));
-  if (!clusterPlan) return false;
-  return clusterHandled(clusterPlan);
-}
-
 function buildReviewCandidates(
   itemPlans: GroomingItemPlan[],
-  clusterPlans: GroomingClusterPlan[],
 ): GroomingScheduledCandidate[] {
   const candidates: GroomingScheduledCandidate[] = [];
-  const clusterPlansByKey = new Map(clusterPlans.map((plan) => [plan.cluster.key, plan] as const));
 
   for (const plan of itemPlans) {
     if (plan.classification.action !== 'needs_review' || plan.classification.agentReviewOnly) continue;
-    if (itemHandledByCluster(plan, clusterPlansByKey)) continue;
     candidates.push({
       kind: 'item',
       key: rowSourceRef(plan.row),
@@ -385,29 +338,9 @@ function buildReviewCandidates(
       project: rowProject(plan.row),
       text: compactText(extractRowText(plan.row), 170),
       reason: plan.classification.reason,
-      recommendedAction: recommendedAction('item', rowProject(plan.row), plan.classification.reason),
+      recommendedAction: recommendedAction(rowProject(plan.row), plan.classification.reason),
       proposedMemory: compactText(plan.classification.content ?? extractRowText(plan.row), 700),
       evidence: candidateEvidence([plan.row]),
-    });
-  }
-
-  for (const plan of clusterPlans) {
-    if (plan.classification.action !== 'cluster_needs_review') continue;
-    const project = plan.cluster.key.split('|')[1] ?? 'unknown-project';
-    const proposedMemory = plan.classification.content ?? clusterSummaryContent(plan.cluster);
-    candidates.push({
-      kind: 'cluster',
-      key: plan.cluster.key,
-      sourceRef: plan.cluster.rows.map((row) => rowSourceRef(row)).join(', '),
-      project,
-      text: compactText(
-        proposedMemory,
-        170,
-      ),
-      reason: plan.classification.reason,
-      recommendedAction: recommendedAction('cluster', project, plan.classification.reason),
-      proposedMemory: compactText(proposedMemory, 1100),
-      evidence: candidateEvidence(plan.cluster.rows),
     });
   }
 
@@ -420,31 +353,15 @@ function openBrainClassifierEnabled(): boolean {
 
 function buildExecutedSummary(
   itemPlans: GroomingItemPlan[],
-  clusterPlans: GroomingClusterPlan[],
 ): GroomingActionSummary {
   const summary: GroomingActionSummary = {
     itemAutoIgnored: 0,
     itemAutoPromotedPrivate: 0,
     itemAutoPromotedProject: 0,
     itemNeedsReview: 0,
-    clusterIgnored: 0,
-    clusterSkipped: 0,
-    clusterAutoPromotedPrivate: 0,
-    clusterAutoPromotedProject: 0,
-    clusterNeedsReview: 0,
   };
 
-  const clusterPlansByKey = new Map(clusterPlans.map((plan) => [plan.cluster.key, plan] as const));
-  for (const plan of clusterPlans) {
-    if (plan.classification.action === 'cluster_ignore') summary.clusterIgnored += 1;
-    else if (plan.classification.action === 'cluster_skip') summary.clusterSkipped += 1;
-    else if (plan.classification.action === 'cluster_auto_promote_private') summary.clusterAutoPromotedPrivate += 1;
-    else if (plan.classification.action === 'cluster_auto_promote_project') summary.clusterAutoPromotedProject += 1;
-    else if (plan.classification.action === 'cluster_needs_review') summary.clusterNeedsReview += 1;
-  }
-
   for (const plan of itemPlans) {
-    if (itemHandledByCluster(plan, clusterPlansByKey)) continue;
     if (plan.classification.action === 'auto_ignore') summary.itemAutoIgnored += 1;
     else if (plan.classification.action === 'auto_promote_private') summary.itemAutoPromotedPrivate += 1;
     else if (plan.classification.action === 'auto_promote_project') summary.itemAutoPromotedProject += 1;
@@ -457,7 +374,6 @@ function buildExecutedSummary(
 export function buildScheduledGroomingDigest(
   rows: RawCaptureRow[],
   itemPlans: GroomingItemPlan[],
-  clusterPlans: GroomingClusterPlan[],
   options: GroomingDigestOptions,
   summary: GroomingActionSummary,
   reviewCandidates: GroomingScheduledCandidate[],
@@ -642,39 +558,21 @@ export async function runScheduledGrooming(
     if (classification.classifier) row.metadata.classifier = classification.classifier;
     itemPlans.push({ row, classification });
   }
-  const clusterPlans: GroomingClusterPlan[] = groupRawCaptures(itemPlans.map((plan) => plan.row)).map((cluster) => ({
-    cluster,
-    classification: classifyRawCaptureCluster(cluster),
-  }));
 
-  const summary = buildExecutedSummary(itemPlans, clusterPlans);
-  const reviewCandidates = buildReviewCandidates(itemPlans, clusterPlans);
+  const summary = buildExecutedSummary(itemPlans);
+  const reviewCandidates = buildReviewCandidates(itemPlans);
   const classifierFailureCycles = classifierFailureCount > 0
     ? (state.classifierFailureCycles ?? 0) + 1
     : 0;
 
   if (!options.dryRun) {
     let applyFailureCount = 0;
-    const clusterPlansByKey = new Map(clusterPlans.map((plan) => [plan.cluster.key, plan] as const));
-    for (const plan of clusterPlans) {
-      if (!clusterHandled(plan)) continue;
-      try {
-        await dependencies.applyCluster(plan.cluster, plan.classification, options.actorAgent);
-      } catch (error) {
-        // Fail-soft: one missing/poisoned raw_capture must not stall the whole
-        // batch. Earlier code threw the whole digest on a single 'No raw_capture
-        // found' from patch_agent_raw_capture_metadata and left the pipeline
-        // dead for ~18 days (2026-05-05 → 2026-05-23). Log and continue.
-        applyFailureCount += 1;
-        for (const row of plan.cluster.rows) await recordFailure(row, 'apply', error);
-        process.stderr.write(`[open-brain-grooming] cluster classification failed for ${plan.cluster.key}: ${String(error)}\n`);
-      }
-    }
     for (const plan of itemPlans) {
-      if (itemHandledByCluster(plan, clusterPlansByKey)) continue;
       try {
         await dependencies.applyItem(plan.row, plan.classification, options.actorAgent);
       } catch (error) {
+        // Fail-soft: one missing/poisoned raw_capture must not stall the whole batch. A
+        // single throw here once left the pipeline dead for 18 days (2026-05-05 → 2026-05-23).
         applyFailureCount += 1;
         await recordFailure(plan.row, 'apply', error);
         process.stderr.write(`[open-brain-grooming] item classification failed for ${String(plan.row.metadata.source_ref ?? plan.row.id)}: ${String(error)}\n`);
@@ -683,7 +581,6 @@ export async function runScheduledGrooming(
     return buildGroomingScheduledResult({
       rawCaptureRows,
       itemPlans,
-      clusterPlans,
       summary,
       reviewCandidates,
       classifierFailureCount,
@@ -702,7 +599,6 @@ export async function runScheduledGrooming(
   return buildGroomingScheduledResult({
     rawCaptureRows,
     itemPlans,
-    clusterPlans,
     summary,
     reviewCandidates,
     classifierFailureCount,
@@ -721,7 +617,6 @@ export async function runScheduledGrooming(
 function buildGroomingScheduledResult(args: {
   rawCaptureRows: RawCaptureRow[];
   itemPlans: GroomingItemPlan[];
-  clusterPlans: GroomingClusterPlan[];
   summary: GroomingActionSummary;
   reviewCandidates: GroomingScheduledCandidate[];
   classifierFailureCount: number;
@@ -738,7 +633,6 @@ function buildGroomingScheduledResult(args: {
   const digest = buildScheduledGroomingDigest(
     args.rawCaptureRows,
     args.itemPlans,
-    args.clusterPlans,
     {
       sinceIso: args.sinceIso,
       generatedAtIso: args.generatedAtIso,
@@ -763,7 +657,6 @@ function buildGroomingScheduledResult(args: {
     generatedAtIso: args.generatedAtIso,
     rawCaptureCount: args.rawCaptureRows.length,
     itemPlans: args.itemPlans,
-    clusterPlans: args.clusterPlans,
     summary: args.summary,
     reviewCandidates: args.reviewCandidates,
     classifierFailureCount: args.classifierFailureCount,

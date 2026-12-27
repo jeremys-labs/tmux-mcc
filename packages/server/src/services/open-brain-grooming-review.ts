@@ -6,7 +6,6 @@ const DEFAULT_OPEN_BRAIN_ENV_PATH = '/Volumes/Repo-Drive/src/open-brain/credenti
 export type GroomingReviewAction = 'promote' | 'deprecate' | 'ignore';
 export type PromotionScope = 'private_agent' | 'project' | 'shared_team';
 export type GroomingClassificationAction = 'auto_ignore' | 'auto_promote_private' | 'auto_promote_project' | 'needs_review';
-export type GroomingClusterAction = 'cluster_auto_promote_private' | 'cluster_auto_promote_project' | 'cluster_needs_review' | 'cluster_ignore' | 'cluster_skip';
 
 export interface GroomingReviewRow {
   id: string;
@@ -39,11 +38,6 @@ export interface GroomingClassification {
   agentReviewOnly?: boolean;
 }
 
-export interface GroomingCluster {
-  key: string;
-  rows: GroomingReviewRow[];
-}
-
 function parseEnvFile(text: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const rawLine of text.split(/\r?\n/)) {
@@ -66,13 +60,6 @@ function readOpenBrainRestConfig(): { projectUrl: string; serviceKey: string } |
   } catch {
     return null;
   }
-}
-
-export interface GroomingClusterClassification {
-  action: GroomingClusterAction;
-  reason: string;
-  scope?: PromotionScope;
-  content?: string;
 }
 
 export function buildPromotedContent(row: GroomingReviewRow, override?: string): string {
@@ -130,39 +117,6 @@ function sourceType(row: GroomingReviewRow): string {
 
 function project(row: GroomingReviewRow): string {
   return metadataString(row, 'project') || 'unknown';
-}
-
-function normalizeTopicSlug(value: unknown): string {
-  const raw = typeof value === 'string' ? value : '';
-  const slug = raw
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 48)
-    .replace(/-$/g, '');
-  return slug || '';
-}
-
-function twoHourBucket(row: GroomingReviewRow): string {
-  const createdAt = metadataString(row, 'created_at');
-  const date = createdAt ? new Date(createdAt) : new Date(0);
-  if (Number.isNaN(date.getTime())) return 'bucket-unknown';
-  date.setUTCMinutes(0, 0, 0);
-  date.setUTCHours(Math.floor(date.getUTCHours() / 2) * 2);
-  return `bucket-${date.toISOString().slice(0, 13)}`;
-}
-
-function rowTopic(row: GroomingReviewRow): string {
-  const flatTopic = normalizeTopicSlug(row.metadata.topic);
-  if (flatTopic) return flatTopic;
-  const topics = row.metadata.topics;
-  if (Array.isArray(topics)) {
-    const firstTopic = topics.map(normalizeTopicSlug).find(Boolean);
-    if (firstTopic) return firstTopic;
-  }
-  return twoHourBucket(row);
 }
 
 // Discord messages are a person's own words. The model once dropped weigh-ins, family
@@ -255,7 +209,7 @@ export function classifyRawCapture(row: GroomingReviewRow): GroomingClassificati
     !content ||
     /^(ok|okay|thanks|thank you|great|excellent|agreed|proceed|done|yes|no|perfect|exactly|sounds good|lgtm|ship it|go ahead|go with that|go for it|do it|approved|correct|got it|understood|confirmed|noted|will do|on it)[.!, ]*$/.test(content) ||
     /^[a-c][.,!]?\s*(please\.?|works\.?|that works\.?|sounds good\.?|let's do it\.?)?[.!]?\s*$/.test(content) ||
-    /\b(are you online|hey buddy|still in process)\b/.test(content)
+    /^(are you online|hey buddy|still in process)[.!?, ]*$/.test(content)
   ) {
     return { action: 'auto_ignore', reason: 'transient acknowledgement/status message' };
   }
@@ -310,84 +264,6 @@ export function classifyRawCapture(row: GroomingReviewRow): GroomingClassificati
     reason: 'clear private-agent context with no shared policy signal',
     content: buildPromotedContent(row),
   };
-}
-
-function clusterKey(row: GroomingReviewRow): string {
-  return [ownerAgent(row), project(row), sourceType(row), rowTopic(row)].join('|');
-}
-
-export function groupRawCaptures(rows: GroomingReviewRow[]): GroomingCluster[] {
-  const groups = new Map<string, GroomingReviewRow[]>();
-  for (const row of rows) {
-    const key = clusterKey(row);
-    const group = groups.get(key) ?? [];
-    group.push(row);
-    groups.set(key, group);
-  }
-  return [...groups.entries()].map(([key, groupRows]) => ({ key, rows: groupRows }));
-}
-
-export function clusterSummaryContent(cluster: GroomingCluster): string {
-  const [agent, clusterProject, clusterSource, clusterTopic] = cluster.key.split('|');
-  const refs = cluster.rows
-    .map((row) => metadataString(row, 'source_ref'))
-    .filter(Boolean)
-    .join(', ');
-  const points = cluster.rows
-    .map((row) => buildPromotedContent(row))
-    .filter(Boolean)
-    .map((text) => `- ${text}`);
-
-  return [
-    `Groomed summary for ${agent} in ${clusterProject} from ${clusterSource} raw captures.`,
-    clusterTopic ? `Topic: ${clusterTopic}` : '',
-    refs ? `Sources: ${refs}` : '',
-    ...points,
-  ].filter(Boolean).join('\n');
-}
-
-export function classifyRawCaptureCluster(cluster: GroomingCluster): GroomingClusterClassification {
-  if (cluster.rows.length < 3) {
-    return { action: 'cluster_skip', reason: 'cluster has fewer than 3 related captures' };
-  }
-
-  // Before every other rule: skipping leaves each message to its own verdict, so one
-  // sensitive message can't pull the rest into the decision digest or drop a saved one.
-  if (cluster.rows.some((row) => sourceType(row) === 'discord')) {
-    return { action: 'cluster_skip', reason: 'Discord messages are judged one by one' };
-  }
-
-  const itemClassifications = cluster.rows.map(classifyRawCapture);
-  const needsReview = itemClassifications.find((item) => item.action === 'needs_review');
-  if (needsReview) {
-    return { action: 'cluster_needs_review', reason: `contains policy-sensitive item: ${needsReview.reason}` };
-  }
-
-  if (itemClassifications.every((item) => item.action === 'auto_ignore')) {
-    return { action: 'cluster_ignore', reason: 'all related captures are low-value noise' };
-  }
-
-  const [agent, clusterProject, clusterSource] = cluster.key.split('|');
-  const content = clusterSummaryContent(cluster);
-  if (clusterProject && clusterProject !== 'agent-runtime' && clusterSource === 'agent_mail') {
-    return {
-      action: 'cluster_auto_promote_project',
-      scope: 'project',
-      reason: `related ${clusterSource} captures form project context for ${clusterProject}`,
-      content,
-    };
-  }
-
-  if (agent !== 'unknown' && clusterProject !== 'agent-runtime') {
-    return {
-      action: 'cluster_auto_promote_private',
-      scope: 'private_agent',
-      reason: 'related captures form private-agent context',
-      content,
-    };
-  }
-
-  return { action: 'cluster_ignore', reason: 'runtime/status cluster has no durable value' };
 }
 
 export async function fetchRawCaptureBySourceRef(sourceRef: string): Promise<GroomingReviewRow | null> {
@@ -574,64 +450,4 @@ export async function applyGroomingClassification(
   }
 
   throw new Error(`Unsupported grooming classification: ${classification.action}`);
-}
-
-export async function applyGroomingClusterClassification(
-  cluster: GroomingCluster,
-  classification: GroomingClusterClassification,
-  actorAgent: string,
-): Promise<string> {
-  if (classification.action === 'cluster_ignore') {
-    for (const row of cluster.rows) {
-      await patchThoughtMetadata(row.id, reviewedMetadata(row, 'cluster_ignored', actorAgent, {
-        grooming_review_reason: classification.reason,
-        grooming_cluster_key: cluster.key,
-      }));
-    }
-    return `cluster_ignored ${cluster.key}: ${classification.reason}`;
-  }
-
-  if (classification.action === 'cluster_skip') {
-    return `cluster_skipped ${cluster.key}: ${classification.reason}`;
-  }
-
-  if (classification.action === 'cluster_needs_review') {
-    for (const row of cluster.rows) {
-      await patchThoughtMetadata(row.id, reviewedMetadata(row, 'cluster_needs_review', actorAgent, {
-        grooming_review_reason: classification.reason,
-        grooming_cluster_key: cluster.key,
-      }));
-    }
-    return `cluster_needs_review ${cluster.key}: ${classification.reason}`;
-  }
-
-  const [clusterAgent, clusterProject] = cluster.key.split('|');
-  const config = resolveOpenBrainRuntimeConfig(clusterAgent);
-  if (!config) throw new Error(`No Open Brain runtime config for cluster owner ${clusterAgent}`);
-  const scope = classification.scope ?? (classification.action === 'cluster_auto_promote_project' ? 'project' : 'private_agent');
-  const sourceRefs = cluster.rows.map((row) => metadataString(row, 'source_ref')).filter(Boolean);
-  const promotionSourceRef = `grooming-cluster:${sourceRefs.join('+')}`;
-
-  await callOpenBrainTool(config, 'capture_agent_memory', {
-    agent_id: clusterAgent,
-    scope,
-    project: clusterProject || 'agent-runtime',
-    audience: scope === 'project' ? Array.from(new Set([clusterAgent, actorAgent])) : [clusterAgent],
-    authority: 'context',
-    confidence: 'medium',
-    source_type: 'manual',
-    source_ref: promotionSourceRef,
-    content: classification.content ?? clusterSummaryContent(cluster),
-  });
-
-  for (const row of cluster.rows) {
-    await patchThoughtMetadata(row.id, reviewedMetadata(row, 'cluster_promoted', actorAgent, {
-      grooming_review_reason: classification.reason,
-      grooming_cluster_key: cluster.key,
-      grooming_promoted_scope: scope,
-      grooming_promoted_source_ref: promotionSourceRef,
-    }));
-  }
-
-  return `cluster_promoted ${cluster.key} to ${scope}.`;
 }

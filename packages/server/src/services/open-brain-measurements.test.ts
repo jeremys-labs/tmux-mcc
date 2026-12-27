@@ -16,17 +16,11 @@ function baseResult(overrides: Partial<GroomingScheduledResult> = {}): GroomingS
     generatedAtIso: '2026-05-27T14:00:00.000Z',
     rawCaptureCount: 7,
     itemPlans: [],
-    clusterPlans: [],
     summary: {
       itemAutoIgnored: 1,
       itemAutoPromotedPrivate: 2,
       itemAutoPromotedProject: 1,
       itemNeedsReview: 1,
-      clusterIgnored: 1,
-      clusterSkipped: 1,
-      clusterAutoPromotedPrivate: 0,
-      clusterAutoPromotedProject: 1,
-      clusterNeedsReview: 1,
     },
     reviewCandidates: [{
       kind: 'item',
@@ -69,9 +63,9 @@ describe('open brain measurements', () => {
       'grooming_apply_healthy',
     ]);
     expect(events[1]?.actual).toMatchObject({
-      auto_promoted_count: 4,
-      ignored_count: 2,
-      needs_review_count: 2,
+      auto_promoted_count: 3,
+      ignored_count: 1,
+      needs_review_count: 1,
     });
     expect(events[2]?.actual).toEqual({
       new_review_candidates: 1,

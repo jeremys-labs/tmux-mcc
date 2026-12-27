@@ -16,7 +16,6 @@ import {
   buildScheduledGroomingDigest,
   mergeReviewCandidates,
   type GroomingActionSummary,
-  type GroomingClusterPlan,
   type GroomingItemPlan,
 } from './open-brain-grooming-schedule.js';
 import type { GroomingReviewRow } from './open-brain-grooming-review.js';
@@ -105,26 +104,16 @@ describe('open brain grooming digest', () => {
       row,
       classification: { action: 'needs_review', reason: 'shared/team or policy-sensitive memory' },
     }];
-    const clusterPlans: GroomingClusterPlan[] = [{
-      cluster: { key: 'eli|ob1-memory|discord', rows: [row, row, row] },
-      classification: { action: 'cluster_needs_review', reason: 'contains policy-sensitive item: shared/team or policy-sensitive memory' },
-    }];
     const summary: GroomingActionSummary = {
       itemAutoIgnored: 0,
       itemAutoPromotedPrivate: 0,
       itemAutoPromotedProject: 0,
       itemNeedsReview: 1,
-      clusterIgnored: 0,
-      clusterSkipped: 0,
-      clusterAutoPromotedPrivate: 0,
-      clusterAutoPromotedProject: 0,
-      clusterNeedsReview: 1,
     };
 
     const digest = buildScheduledGroomingDigest(
       [row],
       itemPlans,
-      clusterPlans,
       {
         sinceIso: '2026-04-28T00:00:00.000Z',
         generatedAtIso: '2026-04-28T04:00:00.000Z',
@@ -146,7 +135,6 @@ describe('open brain grooming digest', () => {
 
     expect(digest).toContain('Action summary:');
     expect(digest).toContain('Item needs review: 1');
-    expect(digest).toContain('Cluster needs review: 1');
     expect(digest).toContain('Needs your decision:');
     expect(digest).toContain('Review: Potentially shared-team item.');
     expect(digest).toContain('Recommended: Promote to project memory unless this is approved team truth');
@@ -179,7 +167,6 @@ describe('open brain grooming digest', () => {
     const scheduled = buildScheduledGroomingDigest(
       [row],
       [],
-      [],
       {
         sinceIso: '2026-06-01T00:00:00.000Z',
         generatedAtIso: '2026-06-01T18:00:00.000Z',
@@ -190,11 +177,6 @@ describe('open brain grooming digest', () => {
         itemAutoPromotedPrivate: 0,
         itemAutoPromotedProject: 0,
         itemNeedsReview: 0,
-        clusterIgnored: 0,
-        clusterSkipped: 0,
-        clusterAutoPromotedPrivate: 0,
-        clusterAutoPromotedProject: 0,
-        clusterNeedsReview: 0,
       },
       [candidate],
     );
@@ -213,15 +195,9 @@ describe('open brain grooming digest', () => {
       itemAutoPromotedPrivate: 0,
       itemAutoPromotedProject: 0,
       itemNeedsReview: 0,
-      clusterIgnored: 0,
-      clusterSkipped: 0,
-      clusterAutoPromotedPrivate: 0,
-      clusterAutoPromotedProject: 0,
-      clusterNeedsReview: 0,
     };
 
     const digest = buildScheduledGroomingDigest(
-      [],
       [],
       [],
       {
