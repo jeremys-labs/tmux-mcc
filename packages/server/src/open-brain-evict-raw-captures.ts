@@ -7,9 +7,14 @@ async function main(): Promise<void> {
     throw new Error('Missing Open Brain grooming-bot config. Set OPEN_BRAIN_GROOMING_AGENT_MEMORY_KEY.');
   }
 
-  const text = await runRawCaptureEviction(parseEvictionArgs(process.argv), (args) =>
+  const { text, warning } = await runRawCaptureEviction(parseEvictionArgs(process.argv), (args) =>
     callOpenBrainTool(config, 'evict_agent_raw_captures', { agent_id: config.agentId, ...args }));
   process.stdout.write(`${text}\n`);
+  // The run finished; a non-zero exit is what makes the scheduler report the kept rows.
+  if (warning) {
+    process.stderr.write(`${warning}\n`);
+    process.exitCode = 1;
+  }
 }
 
 main().catch((error) => {
