@@ -35,6 +35,8 @@ export interface GroomingClassification {
   content?: string;
   topic?: string;
   classifier?: Record<string, unknown>;
+  /** For Eli and Isla to review; never shown as a decision for Jeremy. */
+  agentReviewOnly?: boolean;
 }
 
 export interface GroomingCluster {
@@ -163,7 +165,21 @@ function rowTopic(row: GroomingReviewRow): string {
   return twoHourBucket(row);
 }
 
-function applyClassifierPolicy(classification: GroomingClassification): GroomingClassification {
+// Discord messages are a person's own words. The model once dropped weigh-ins, family
+// history and standing instructions as "no durable value", so it may only send them to
+// review. Agents review these; they are left out of the decision digest.
+export function applyClassifierPolicy(
+  classification: GroomingClassification,
+  row: GroomingReviewRow,
+): GroomingClassification {
+  if (classification.action === 'auto_ignore' && sourceType(row) === 'discord') {
+    return {
+      ...classification,
+      action: 'needs_review',
+      reason: `model saw no lasting value: ${classification.reason}`,
+      agentReviewOnly: true,
+    };
+  }
   const confidence = typeof classification.classifier?.confidence === 'number'
     ? classification.classifier.confidence
     : undefined;
@@ -221,7 +237,7 @@ export async function classifyRawCaptureWithOpenBrain(row: GroomingReviewRow): P
     content: buildPromotedContent(row),
     topic: parsed.topic,
     classifier,
-  });
+  }, row);
 }
 
 export function classifyRawCapture(row: GroomingReviewRow): GroomingClassification {
@@ -363,6 +379,11 @@ export function classifyRawCaptureCluster(cluster: GroomingCluster): GroomingClu
       reason: 'related captures form private-agent context',
       content,
     };
+  }
+
+  // Skipping leaves each message to its own verdict, including any the model would save.
+  if (clusterSource === 'discord') {
+    return { action: 'cluster_skip', reason: 'Discord messages are judged one by one' };
   }
 
   return { action: 'cluster_ignore', reason: 'runtime/status cluster has no durable value' };
