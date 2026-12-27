@@ -26,11 +26,13 @@ async function groom(messages: [string, Record<string, unknown> | null][], sourc
     generatedAtIso: '2026-12-27T13:00:00.000Z',
     dependencies: {
       readState: () => ({}),
+      // One topic up front: a sensitive message never reaches the model, so it would
+      // otherwise get no topic and fall into a different group from its neighbours.
       fetchSince: async () => messages.map(([content], index) => ({
         id: `row-${index}`,
         content,
         created_at: '2026-12-27T12:00:00.000Z',
-        metadata: { source_type: sourceType, source_ref: `${sourceType}:${index}`, project: 'agent-runtime', owner_agent: 'isla', confidence: 'medium' },
+        metadata: { source_type: sourceType, source_ref: `${sourceType}:${index}`, project: 'agent-runtime', owner_agent: 'isla', confidence: 'medium', topic: 'chat' },
       })),
       fetchByIds: async () => [],
       applyItem: async (row, classification) => { applied[row.content] = classification.action; return 'item'; },
