@@ -3,17 +3,24 @@ export interface EvictionOptions {
   force: boolean;
   markOnly: boolean;
   maxDeletes: number;
+  maxMarks?: number;
 }
 
 type EvictionCall = (args: Record<string, unknown>) => Promise<{ text: string }>;
 
 export function parseEvictionArgs(argv: string[]): EvictionOptions {
   const maxIndex = argv.indexOf('--max-deletes');
+  const marksIndex = argv.indexOf('--max-marks');
+  const maxMarks = marksIndex === -1 ? undefined : Number(argv[marksIndex + 1]);
+  if (maxMarks !== undefined && !(Number.isInteger(maxMarks) && maxMarks > 0)) {
+    throw new Error('--max-marks needs a whole number above zero.');
+  }
   return {
     dryRun: argv.includes('--dry-run') || !argv.includes('--apply'),
     force: argv.includes('--force'),
     markOnly: argv.includes('--mark-only'),
     maxDeletes: Number((maxIndex === -1 ? undefined : argv[maxIndex + 1]) ?? '10000'),
+    maxMarks,
   };
 }
 
@@ -23,6 +30,7 @@ export async function runRawCaptureEviction(options: EvictionOptions, call: Evic
     max_deletes: options.maxDeletes,
     force: options.force,
     mark_only: options.markOnly,
+    ...(options.maxMarks === undefined ? {} : { max_marks: options.maxMarks }),
   };
 
   // An older server silently drops the unknown mark_only field and would delete.

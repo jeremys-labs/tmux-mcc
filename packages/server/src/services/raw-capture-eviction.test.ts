@@ -31,10 +31,20 @@ describe('raw capture eviction command', () => {
     expect(call.mock.calls[0][0].dry_run).toBe(true);
   });
 
+  it('passes --max-marks through and refuses a missing or bad value', async () => {
+    const call = vi.fn().mockResolvedValue(reply({}));
+    await runRawCaptureEviction(parseEvictionArgs(['--max-marks', '1000']), call);
+    expect(call.mock.calls[0][0].max_marks).toBe(1000);
+    for (const bad of [[], ['0'], ['-1'], ['many'], ['1.5']]) {
+      expect(() => parseEvictionArgs(['--apply', '--max-marks', ...bad])).toThrow('--max-marks');
+    }
+  });
+
   it('leaves the ordinary scheduled apply as a single call', async () => {
     const call = vi.fn().mockResolvedValue(reply({}));
     await runRawCaptureEviction(parseEvictionArgs(['--apply']), call);
     expect(call).toHaveBeenCalledTimes(1);
     expect(call.mock.calls[0][0]).toMatchObject({ dry_run: false, mark_only: false });
+    expect(call.mock.calls[0][0]).not.toHaveProperty('max_marks');
   });
 });
