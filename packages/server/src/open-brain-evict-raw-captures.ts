@@ -1,14 +1,5 @@
 import { callOpenBrainTool, resolveOpenBrainGroomingConfig } from './services/open-brain-runtime.js';
-
-function hasFlag(name: string): boolean {
-  return process.argv.includes(name);
-}
-
-function readArg(name: string): string | undefined {
-  const index = process.argv.indexOf(name);
-  if (index === -1) return undefined;
-  return process.argv[index + 1];
-}
+import { parseEvictionArgs, runRawCaptureEviction } from './services/raw-capture-eviction.js';
 
 async function main(): Promise<void> {
   const config = resolveOpenBrainGroomingConfig();
@@ -16,15 +7,9 @@ async function main(): Promise<void> {
     throw new Error('Missing Open Brain grooming-bot config. Set OPEN_BRAIN_GROOMING_AGENT_MEMORY_KEY.');
   }
 
-  const dryRun = hasFlag('--dry-run') || !hasFlag('--apply');
-  const maxDeletes = Number(readArg('--max-deletes') ?? '10000');
-  const result = await callOpenBrainTool(config, 'evict_agent_raw_captures', {
-    agent_id: config.agentId,
-    dry_run: dryRun,
-    max_deletes: maxDeletes,
-    force: hasFlag('--force'),
-  });
-  process.stdout.write(`${result.text}\n`);
+  const text = await runRawCaptureEviction(parseEvictionArgs(process.argv), (args) =>
+    callOpenBrainTool(config, 'evict_agent_raw_captures', { agent_id: config.agentId, ...args }));
+  process.stdout.write(`${text}\n`);
 }
 
 main().catch((error) => {
