@@ -376,7 +376,7 @@ function buildReviewCandidates(
   const clusterPlansByKey = new Map(clusterPlans.map((plan) => [plan.cluster.key, plan] as const));
 
   for (const plan of itemPlans) {
-    if (plan.classification.action !== 'needs_review') continue;
+    if (plan.classification.action !== 'needs_review' || plan.classification.agentReviewOnly) continue;
     if (itemHandledByCluster(plan, clusterPlansByKey)) continue;
     candidates.push({
       kind: 'item',

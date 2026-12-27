@@ -35,6 +35,8 @@ export interface GroomingClassification {
   content?: string;
   topic?: string;
   classifier?: Record<string, unknown>;
+  /** For Eli and Isla to review; never shown as a decision for Jeremy. */
+  agentReviewOnly?: boolean;
 }
 
 export interface GroomingCluster {
@@ -163,7 +165,21 @@ function rowTopic(row: GroomingReviewRow): string {
   return twoHourBucket(row);
 }
 
-function applyClassifierPolicy(classification: GroomingClassification): GroomingClassification {
+// Discord messages are a person's own words. The model once dropped weigh-ins, family
+// history and standing instructions as "no durable value", so it may only send them to
+// review. Agents review these; they are left out of the decision digest.
+export function applyClassifierPolicy(
+  classification: GroomingClassification,
+  row: GroomingReviewRow,
+): GroomingClassification {
+  if (classification.action === 'auto_ignore' && sourceType(row) === 'discord') {
+    return {
+      ...classification,
+      action: 'needs_review',
+      reason: `model saw no lasting value: ${classification.reason}`,
+      agentReviewOnly: true,
+    };
+  }
   const confidence = typeof classification.classifier?.confidence === 'number'
     ? classification.classifier.confidence
     : undefined;
@@ -221,7 +237,7 @@ export async function classifyRawCaptureWithOpenBrain(row: GroomingReviewRow): P
     content: buildPromotedContent(row),
     topic: parsed.topic,
     classifier,
-  });
+  }, row);
 }
 
 export function classifyRawCapture(row: GroomingReviewRow): GroomingClassification {
@@ -333,6 +349,12 @@ export function clusterSummaryContent(cluster: GroomingCluster): string {
 export function classifyRawCaptureCluster(cluster: GroomingCluster): GroomingClusterClassification {
   if (cluster.rows.length < 3) {
     return { action: 'cluster_skip', reason: 'cluster has fewer than 3 related captures' };
+  }
+
+  // Before every other rule: skipping leaves each message to its own verdict, so one
+  // sensitive message can't pull the rest into the decision digest or drop a saved one.
+  if (cluster.rows.some((row) => sourceType(row) === 'discord')) {
+    return { action: 'cluster_skip', reason: 'Discord messages are judged one by one' };
   }
 
   const itemClassifications = cluster.rows.map(classifyRawCapture);
