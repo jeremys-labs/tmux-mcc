@@ -69,4 +69,14 @@ describe('reporting a message that does not get through', () => {
     at(10); incident.failed('mail a', stuck('mail a'));
     expect(report).toHaveBeenCalledWith('mail a', 'our text is in the input box', 10);
   });
+
+  it('does not count work seen while another message waited', () => {
+    const { report, incident, at } = setup();
+    at(0); incident.failed('mail a', stuck('mail a'));
+    for (let m = 1; m <= 11; m += 1) { at(m); incident.failed(`mail ${m}`, busy(`mail ${m}`)); }
+    at(12); incident.failed('mail a', stuck('mail a'));
+    expect(report).not.toHaveBeenCalled();
+    at(22); incident.failed('mail a', stuck('mail a'));
+    expect(report).toHaveBeenCalledOnce();
+  });
 });

@@ -45,10 +45,11 @@ export function createDeliveryIncident(options: DeliveryIncidentOptions): Delive
       const own = clocks.get(key) ?? { firstMs: t, stuckSinceMs: null };
       clocks.set(key, own);
       window ??= { firstMs: t, stuckSinceMs: null };
+      // Work seen while one message waits is no fault of the others either.
+      if (busy) for (const clock of [window, ...clocks.values()]) clock.stuckSinceMs = null;
       let overdueSinceMs = Infinity;
       for (const clock of [own, window]) {
-        if (busy) clock.stuckSinceMs = null;
-        else clock.stuckSinceMs ??= t;
+        if (!busy) clock.stuckSinceMs ??= t;
         if (clock.stuckSinceMs !== null && t - clock.stuckSinceMs >= alertAfterMs) overdueSinceMs = Math.min(overdueSinceMs, clock.stuckSinceMs);
         if (t - clock.firstMs >= maxAgeMs) overdueSinceMs = Math.min(overdueSinceMs, clock.firstMs);
       }
