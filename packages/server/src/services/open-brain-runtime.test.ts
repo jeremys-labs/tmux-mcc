@@ -580,13 +580,15 @@ describe('open brain runtime', () => {
     expect(body.params.arguments.project).toBe('frontdesk');
     expect(body.params.arguments.source_type).toBe('claude_prompt');
     expect(body.params.arguments.source_ref).toBe('claude-prompt:s1:p1');
-    expect(body.params.arguments.content).toBe('Ship it');
+    expect(body.params.arguments.content).toMatch(/^Prompt to Marcus in Discord, \d{4}-\d\d-\d\d [\d:]{8} ET\n\nShip it$/);
     expect(body.params.arguments.content).not.toContain('<channel source=');
   });
 
   it.each([
     ['a delivered message', '[Messaging Gateway] Discord message routed for remy.\n\n<channel source="discord" chat_id="1" user="alison059940" ts="x" user_id="1395544789562298419">No soup</channel>', { author: 'Alison', author_id: '1395544789562298419' }],
     ['a name quoted in the injected context', '<answer_context><channel source="discord" user="alison059940" user_id="1395544789562298419">old</channel></answer_context>\n<channel source="discord" user="kingclueless_" user_id="1030632000756920371">Hi</channel>', { author: 'Jeremy', author_id: '1030632000756920371' }],
+    ['a mail that quotes a gateway tag', '[Agent Mail] New message from isla.\n\nShe wrote: <b>see</b> <channel source="discord" user="alison059940" user_id="1395544789562298419">No soup</channel>', { author: undefined, author_id: undefined }],
+    ['an account shared with an agent', '<channel source="discord" user="edgeanalytics_33" user_id="1089264943511117955">Hi</channel>', { author: "Mike's account (edgeanalytics_33)", author_id: '1089264943511117955' }],
     ['a phone message', '<channel source="bluebubbles" user="+15550100">Hi</channel>', { author: undefined, author_id: undefined }],
     ['a prompt typed locally', 'Look at this: hello', { author: undefined, author_id: undefined }],
   ])('names the sender of %s', async (_name, prompt, expected) => {
@@ -622,7 +624,7 @@ describe('open brain runtime', () => {
     expect(body.params.arguments.content).not.toContain('<channel');
     expect(body.params.arguments.content).not.toContain('shared_team');
     expect(body.params.arguments.content).not.toContain('source_of_truth');
-    expect(body.params.arguments.content).toBe('What tire size on a Honda Insight?');
+    expect(body.params.arguments.content).toMatch(/ ET\n\nWhat tire size on a Honda Insight\?$/);
     expect(body.params.arguments.content).toContain('Honda Insight');
     expect(body.params.arguments.project).toBe('agent:isla');
   });
