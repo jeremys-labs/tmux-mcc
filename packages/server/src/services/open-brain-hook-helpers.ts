@@ -3,6 +3,8 @@
 // open-brain repo cloned as a sibling. When the package is published or extracted to a
 // shared harness repo, swap the local import in open-brain-harness-hook.ts back to the package.
 
+import { blankForms } from './credential-forms.js';
+
 export type OpenBrainHookCommand = 'session-start' | 'answer-context' | 'capture';
 export type OpenBrainHookOutputFormat = 'claude' | 'codex';
 export type RuntimeContextEventName = 'SessionStart' | 'UserPromptSubmit';
@@ -116,8 +118,8 @@ const DEFAULT_REDACTION_PATTERNS: RegExp[] = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g,
   /\b[A-Z][A-Z0-9_]*(?:PASSWORD|PASSPHRASE|SECRET(?:_KEY)?|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|BOT_TOKEN|PRIVATE_KEY|CREDENTIALS?)[A-Z0-9_]*\s*=\s*["']?[^\s"',;}\]]{8,}/g,
   /\b(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|bot[_-]?token)\s*["']?\s*[:=]\s*["']?[^\s"',;}\]]{8,}/gi,
-  /\b[A-Za-z0-9_.-]*(?:password|passphrase|passwd|pwd|secret|credentials?|token|api[_-]?key|private[_-]?key)\s*["']?\s*[:=]\s*["']?[^\s"',;}\]]{8,}/gi,
-  /\b(?:(?!(?<![\p{ID_Continue}\p{Join_Control}.-])(?:[Mm]onkey|[Tt]urkey|[Hh]ockey|[Dd]onkey|[Ww]hiskey|[Jj]ockey|[Ll]ackey|[Mm]alarkey|[Mm]ickey|[Hh]ickey|[Dd]ickey|[Pp]okey|[Hh]okey|[Ff]lunkey|[Ss]mokey|[Ll]owkey|[Dd]oohickey)(?![\p{ID_Continue}\p{Join_Control}.-]))[A-Za-z0-9][A-Za-z0-9_.-]*[Kk][Ee][Yy]|[Jj][Ww][Tt]|[Pp][Aa][Tt])\s*["']?\s*[:=]\s*["']?(?=[^\s"',;}\]]*[A-Z])(?=[^\s"',;}\]]*[0-9])[^\s"',;}\]]{8,}/gu,
+  /(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:password|passphrase|passwd|pwd|secret|credentials?|token|api[_-]?key|private[_-]?key)\s*["']?\s*[:=]\s*["']?[^\s"',;}\]]{8,}/gi,
+  /(?:(?<![A-Za-z0-9_.-])(?:(?:_[A-Za-z0-9_]*)?[.-])*(?!(?<![\p{ID_Continue}\p{Join_Control}.-])(?:[Mm]onkey|[Tt]urkey|[Hh]ockey|[Dd]onkey|[Ww]hiskey|[Jj]ockey|[Ll]ackey|[Mm]alarkey|[Mm]ickey|[Hh]ickey|[Dd]ickey|[Pp]okey|[Hh]okey|[Ff]lunkey|[Ss]mokey|[Ll]owkey|[Dd]oohickey)(?![\p{ID_Continue}\p{Join_Control}.-]))[A-Za-z0-9][A-Za-z0-9_.-]*[Kk][Ee][Yy]|\b[Jj][Ww][Tt]|\b[Pp][Aa][Tt])\s*["']?\s*[:=]\s*["']?(?=[^\s"',;}\]]*[A-Z])(?=[^\s"',;}\]]*[0-9])[^\s"',;}\]]{8,}/gu,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
 ];
 
@@ -149,9 +151,7 @@ function isSensitiveKey(key: string): boolean {
 
 export function redactString(value: string, patterns: RegExp[] = DEFAULT_REDACTION_PATTERNS): string {
   if (typeof value !== 'string') return value;
-  let out = value;
-  for (const pattern of patterns) out = out.replace(pattern, REDACTION_MARKER);
-  return out;
+  return blankForms(value, patterns);
 }
 
 export function redactPayload<T>(payload: T, patterns: RegExp[] = DEFAULT_REDACTION_PATTERNS): T {
