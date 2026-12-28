@@ -12,10 +12,12 @@
 const MARKER = "[REDACTED]";
 /** Stands for the marker while we work: one character that no text has. The marker itself is long enough to look like a value. */
 const OUT = "\uFDD0";
+/** Where a password is kept is not a password. */
+const KEPT_AT = "op://|1Password";
 /** Quoted or not. A variable ($TOKEN) or a placeholder (<token>) is no value. */
-const VALUE = `(?!["']?[$<])(?:"[^"\\n]+"|'[^'\\n]+'|[^\\s"']+)`;
+const VALUE = `(?!["']?(?:[$<]|${KEPT_AT}))(?:"[^"\\n]+"|'[^'\\n]+'|[^\\s"']+)`;
 /** The same after a word that is also used in sentences: not a small word, and at least 6 long. */
-const PLAIN_VALUE = `(?!(?:option|options|argument|flag|flags|value|which|because|should|instead|before|without|parameter|is|to)\\b)(?!["']?[$<])(?:"[^"\\n]+"|'[^'\\n]+'|[^\\s"']{6,})`;
+const PLAIN_VALUE = `(?!(?:option|options|argument|flag|flags|value|which|because|should|instead|before|without|parameter|is|to)\\b)(?!["']?(?:[$<]|${KEPT_AT}))(?:"[^"\\n]+"|'[^'\\n]+'|[^\\s"']{6,})`;
 /** Between a program and its option, on one line. Not longer, so that no text can make this slow. */
 const NEAR = "[^\\n|;&]{0,200}?";
 const SECRET = "(?:passw\\w*|passphrase|token|secret|api[_-]?key)";
@@ -26,7 +28,8 @@ const FORMS: [RegExp, string][] = [
   [/(:\/\/[^\s/@:]*:)(?![$<])[^\s/@]+@/g, `$1${OUT}@`],
   // The addresses of the TV provider: name and password, then a number.
   [/(\/(?:movie|series|live|timeshift)\/)[^\s/\uFDD0]+\/[^\s/]+(?=\/\d)/gi, `$1${OUT}`],
-  [/(:\/\/[^\s/:@]+:\d+\/)[^\s/]+\/[^\s/]+(?=\/\d+(?:\.\w+)?(?:[\s"'?|<>)\]\\,;]|$))/g, `$1${OUT}`],
+  // The short form has no such word, so not on this machine and not for a path that programs use.
+  [/(:\/\/(?!(?:localhost|127\.[\d.]+):)[^\s/:@]+:\d+\/)(?!(?:api|v\d+|items|users|shows|videos|repos)\/)[^\s/]+\/[^\s/]+(?=\/\d+(?:\.\w+)?(?:[\s"'?|<>)\]\\,;]|$))/gi, `$1${OUT}`],
   [/(\/api\/webhooks\/\d+\/)[\w-]+/gi, `$1${OUT}`],
   // curl -u name:password. Not an address, a date format (date -u +%H:%M) or two numbers (docker -u 1000:1000).
   [/(\s(?:-u\s*|--user[\s=]+)["']?(?!\+|\d+:\d+(?!\S))[^\s:"']+:)(?!\/\/|[$<])[^\s"']+/g, `$1${OUT}`],
@@ -39,10 +42,12 @@ const FORMS: [RegExp, string][] = [
   // openssl. Not every "pass:", because "pass: 28 tests" is a result.
   [/(\s-pass(?:in|out)?\s+["']?pass:)[^\s"']+/g, `$1${OUT}`],
   [/((?<!\w)\w*_PASS\\?["']?\s*[=:]\s*\\?["']?)(?!\d+\b|true\b|false\b|[$<])[^\s"'\\,;]{4,}/gi, `$1${OUT}`],
-  // In words, such as in .netrc. With a digit, because "the password manager" is no password.
-  [/(\bpassword\s+["']?)(?=[^\s"']*\d)[^\s"']{6,}/gi, `$1${OUT}`],
-  [/(\blogin\s+\S+\s+password\s+)\S+/gi, `$1${OUT}`],
-  [/(\bpassword for [^\s:]+(?::\/\/[^\s:]+)?:\s*)\S+/gi, `$1${OUT}`],
+  // In words. With a digit, because "the password manager" is no password.
+  [new RegExp(`(\\b(?:password(?:\\s+(?:is|was):?)?\\s+|pw\\s*[:=]\\s*)["'\`]?)(?!${KEPT_AT})(?=[^\\s"'\`]*\\d)[^\\s"'\`]{6,}`, "gi"), `$1${OUT}`],
+  // .netrc. Without the start of such a line it may be a sentence: "the login page password reset".
+  [new RegExp(`(\\b(?:machine\\s+\\S+|default)\\s+login\\s+\\S+\\s+password\\s+)(?!${KEPT_AT})\\S+`, "gi"), `$1${OUT}`],
+  [new RegExp(`(\\blogin\\s+\\S+\\s+password\\s+)(?!${KEPT_AT})(?=\\S*\\d)\\S+`, "gi"), `$1${OUT}`],
+  [new RegExp(`(\\bpassword for [^\\s:]+(?:://[^\\s:]+)?:\\s*)(?!\\s|${KEPT_AT})\\S+`, "gi"), `$1${OUT}`],
   // A line of .pgpass, a table, and a settings file of macOS.
   [/^([^\s:]+:(?:\d+|\*):[^\s:]+:[^\s:]+:)\S+$/gm, `$1${OUT}`],
   [new RegExp(`(\\b${SECRET}\\s*\\|\\s*)(?=[^\\s|]*\\d)[^\\s|]{6,}`, "gi"), `$1${OUT}`],
