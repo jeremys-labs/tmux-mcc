@@ -402,6 +402,8 @@ export async function reviewRawCapture(options: GroomingReviewOptions): Promise<
     confidence: typeof row.metadata.confidence === 'string' ? row.metadata.confidence : 'medium',
     source_type: 'manual',
     source_ref: `grooming-promotion:${options.sourceRef}`,
+    ...(typeof row.metadata.author === 'string' ? { author: row.metadata.author } : {}),
+    ...(typeof row.metadata.author_id === 'string' ? { author_id: row.metadata.author_id } : {}),
     approved_shared: options.approvedShared ?? false,
     content: buildPromotedContent(row, options.content),
   });

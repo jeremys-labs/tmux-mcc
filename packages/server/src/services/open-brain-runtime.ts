@@ -4,6 +4,7 @@ import path from 'path';
 import type { AgentMailMessage } from '@agent-comms/mailbox';
 import { callAgentMemoryServiceTool, withSaveRetry } from '@agent-system/agent-memory';
 import type { CodexBridgeInboxEntry } from '../types/codex-bridge.js';
+import { discordAuthor, gatewayPromptAuthor } from './discord-authors.js';
 import { redactPayload } from './open-brain-hook-helpers.js';
 
 const DEFAULT_OPEN_BRAIN_ENV_PATH = '/Volumes/Repo-Drive/src/open-brain/credentials/ob1.env';
@@ -386,6 +387,7 @@ export async function captureDiscordInboxEntry(
     confidence: 'medium',
     source_type: 'discord',
     source_ref: `discord:${entry.id}`,
+    ...discordAuthor(entry.author, entry.authorId),
     content,
   });
 }
@@ -537,6 +539,7 @@ export async function captureClaudePromptEvent(
       confidence: OWN_AGENT_CONFIDENCE,
       source_type: 'claude_prompt',
       source_ref: stablePromptSourceRef(sessionId, promptId, cleaned),
+      ...gatewayPromptAuthor(stripInjectedContext(promptText)),
       content: cleaned,
     },
     'claude_prompt',

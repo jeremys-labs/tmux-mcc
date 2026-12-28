@@ -4,7 +4,7 @@ type Verdict = Record<string, unknown>;
 interface Row { id: string; content: string; created_at: string; metadata: Record<string, unknown> }
 
 let rows: Row[] = [];
-let memories: { source_ref: string; content: string }[] = [];
+let memories: { source_ref: string; content: string; author?: string; author_id?: string }[] = [];
 const verdicts = new Map<string, Verdict>();
 
 // Only the Open Brain server is faked: sorting, planning and saving are the real code, so
@@ -18,7 +18,7 @@ vi.mock('./open-brain-runtime.js', async (importOriginal) => ({
     if (tool === 'classify_agent_raw_capture') return { text: JSON.stringify(verdicts.get(args.content)) };
     if (tool === 'get_agent_raw_capture') return { text: JSON.stringify(row ?? null) };
     if (tool === 'patch_agent_raw_capture_metadata') { row!.metadata = { ...args.metadata_patch }; return { text: 'ok' }; }
-    if (tool === 'capture_agent_memory') { memories.push({ source_ref: args.source_ref, content: args.content }); return { text: 'ok' }; }
+    if (tool === 'capture_agent_memory') { memories.push({ source_ref: args.source_ref, content: args.content, ...(args.author ? { author: args.author, author_id: args.author_id } : {}) }); return { text: 'ok' }; }
     throw new Error(`unexpected tool ${tool}`);
   },
 }));
@@ -29,7 +29,7 @@ const DROP = { action: 'auto_ignore', reason: 'Numerical telemetry with no durab
 const SAVE = { action: 'auto_promote_private', scope: 'private_agent', reason: 'family history', confidence: 0.9, topic: 'chat' };
 const REVIEW = { action: 'needs_review', reason: 'unclear', confidence: 0.9, topic: 'chat' };
 
-async function groom(messages: [string, Verdict | null][], sourceType = 'discord', project = 'agent-runtime') {
+async function groom(messages: [string, Verdict | null][], sourceType = 'discord', project = 'agent-runtime', extra: Record<string, unknown> = {}) {
   verdicts.clear();
   memories = [];
   for (const [content, verdict] of messages) if (verdict) verdicts.set(content, verdict);
@@ -38,7 +38,7 @@ async function groom(messages: [string, Verdict | null][], sourceType = 'discord
     id: `row-${index}`,
     content,
     created_at: '2026-12-27T12:00:00.000Z',
-    metadata: { source_type: sourceType, source_ref: `${sourceType}:${index}`, project, owner_agent: 'isla', confidence: 'medium', topic: 'chat' },
+    metadata: { source_type: sourceType, source_ref: `${sourceType}:${index}`, project, owner_agent: 'isla', confidence: 'medium', topic: 'chat', ...extra },
   }));
   const result = await runScheduledGrooming({
     actorAgent: 'eli',
@@ -64,6 +64,11 @@ describe('grooming judges each message on its own', () => {
     expect(status).toEqual({ '238.0': 'needs_review', 'Turkey and noodles the day after': 'promoted', 'Something unclear': 'needs_review' });
     expect(memories.map((memory) => memory.source_ref)).toEqual(['grooming-promotion:discord:1']);
     expect(failures).toBe(0);
+  });
+
+  it('a saved memory keeps the name of the person who wrote it', async () => {
+    await groom([['No soup for him', SAVE]], 'discord', 'agent-runtime', { author: 'Alison', author_id: '42' });
+    expect(memories).toEqual([{ source_ref: 'grooming-promotion:discord:0', content: 'No soup for him', author: 'Alison', author_id: '42' }]);
   });
 
   it('agent mail: three related messages keep their own verdicts', async () => {
