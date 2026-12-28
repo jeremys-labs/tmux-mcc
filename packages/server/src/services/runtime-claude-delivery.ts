@@ -291,7 +291,7 @@ interface Attempt {
 /**
  * The one way a prompt gets into Claude. Typing is not delivery: until 2026-12-28 agent mail
  * was acked once it was typed. Nova's Enter did not take, the mail sat in the input box marked
- * as delivered, and nothing else got through for 2h20. That week eight more mails were typed
+ * as delivered, and nothing else got through for 2h20. That week seven more mails were typed
  * into a working agent and vanished, also acked.
  */
 export function createClaudeDelivery(options: ClaudeDeliveryOptions): ClaudeDelivery {
