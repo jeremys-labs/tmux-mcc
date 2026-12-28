@@ -12,7 +12,7 @@ import {
 import {
   defaultSinceIso,
   fetchRawCapturesBySourceRefs,
-  fetchRawCapturesSince,
+  fetchAllRawCapturesSince,
   readDigestState,
   type GroomingRetryEntry,
   type GroomingDigestOptions,
@@ -67,15 +67,11 @@ export interface GroomingScheduledResult {
   retryQueue: GroomingRetryEntry[];
   terminalFailureCount: number;
   /**
-   * Highest `created_at` observed in the fetched batch, when any rows were
-   * fetched. Callers should advance the digest state's `lastRunIso` to this
-   * value rather than `now()` so a batch that hit the per-run row limit can
-   * be resumed on the next call instead of orphaning the tail.
-   *
-   * Undefined when no rows were fetched — in that case callers may safely
-   * advance the cursor to `now()` since there is nothing left to process.
+   * Where the next run should start looking: the oldest row this run left alone, or the newest
+   * row it took when none were left. Rows are not taken in date order, so moving any further
+   * would lose the ones still waiting. Undefined when nothing was waiting at all.
    */
-  maxProcessedCreatedAt?: string;
+  nextSinceIso?: string;
 }
 
 export interface GroomingScheduleOptions {
@@ -90,7 +86,7 @@ export interface GroomingScheduleOptions {
 
 export interface GroomingScheduleDependencies {
   readState: typeof readDigestState;
-  fetchSince: typeof fetchRawCapturesSince;
+  fetchWaiting: typeof fetchAllRawCapturesSince;
   fetchByIds: typeof fetchRawCapturesByIds;
   classifyWithOpenBrain: typeof classifyRawCaptureWithOpenBrain;
   applyItem: typeof applyGroomingClassification;
@@ -99,7 +95,7 @@ export interface GroomingScheduleDependencies {
 
 const defaultDependencies: GroomingScheduleDependencies = {
   readState: readDigestState,
-  fetchSince: fetchRawCapturesSince,
+  fetchWaiting: fetchAllRawCapturesSince,
   fetchByIds: fetchRawCapturesByIds,
   classifyWithOpenBrain: classifyRawCaptureWithOpenBrain,
   applyItem: applyGroomingClassification,
@@ -129,6 +125,12 @@ function uniqueRows(rows: RawCaptureRow[]): RawCaptureRow[] {
     byKey.set(row.id || sourceRef || `${row.created_at}:${byKey.size}`, row);
   }
   return [...byKey.values()];
+}
+
+/** Discord first, then newest first, so old mail waits when there isn't room for everything. */
+function sortingOrder(a: RawCaptureRow, b: RawCaptureRow): number {
+  const discord = (row: RawCaptureRow) => (row.metadata?.source_type === 'discord' ? 0 : 1);
+  return discord(a) - discord(b) || b.created_at.localeCompare(a.created_at);
 }
 
 function compactText(text: string, maxLength: number): string {
@@ -492,8 +494,15 @@ export async function runScheduledGrooming(
   const dependencies = { ...defaultDependencies, ...options.dependencies };
   const state = dependencies.readState();
   const sinceIso = options.sinceIso ?? defaultSinceIso(now, state);
-  const newRawCaptureRows = await dependencies.fetchSince(sinceIso, options.limit ?? 80);
   const previousRetryQueue = state.retryQueue ?? [];
+  const queuedForRetry = new Set(previousRetryQueue.map((entry) => entry.rowId));
+  const waiting = (await dependencies.fetchWaiting(sinceIso))
+    .filter((row) => options.dryRun || !queuedForRetry.has(row.id ?? ''))
+    .sort(sortingOrder);
+  const newRawCaptureRows = waiting.slice(0, options.limit ?? 80);
+  const leftWaiting = waiting.slice(newRawCaptureRows.length);
+  const createdAt = (rows: RawCaptureRow[]) => rows.map((row) => row.created_at).sort();
+  const nextSinceIso = createdAt(leftWaiting)[0] ?? createdAt(newRawCaptureRows).at(-1);
   const retryRows = options.dryRun || previousRetryQueue.length === 0
     ? []
     : await dependencies.fetchByIds(previousRetryQueue.map((entry) => entry.rowId));
@@ -590,7 +599,7 @@ export async function runScheduledGrooming(
       terminalFailureCount,
       sinceIso,
       generatedAtIso,
-      newRawCaptureRows,
+      nextSinceIso,
       maxItems: options.maxItems,
       dryRun: options.dryRun,
     });
@@ -608,7 +617,7 @@ export async function runScheduledGrooming(
     terminalFailureCount: 0,
     sinceIso,
     generatedAtIso,
-    newRawCaptureRows,
+    nextSinceIso,
     maxItems: options.maxItems,
     dryRun: options.dryRun,
   });
@@ -626,7 +635,7 @@ function buildGroomingScheduledResult(args: {
   terminalFailureCount: number;
   sinceIso: string;
   generatedAtIso: string;
-  newRawCaptureRows: RawCaptureRow[];
+  nextSinceIso?: string;
   maxItems?: number;
   dryRun?: boolean;
 }): GroomingScheduledResult {
@@ -647,10 +656,6 @@ function buildGroomingScheduledResult(args: {
     args.terminalFailureCount,
   );
 
-  const maxProcessedCreatedAt = args.newRawCaptureRows.length > 0
-    ? args.newRawCaptureRows.reduce((max, row) => (row.created_at > max ? row.created_at : max), args.newRawCaptureRows[0]!.created_at)
-    : undefined;
-
   return {
     digest,
     sinceIso: args.sinceIso,
@@ -664,6 +669,6 @@ function buildGroomingScheduledResult(args: {
     applyFailureCount: args.applyFailureCount,
     retryQueue: args.retryQueue,
     terminalFailureCount: args.terminalFailureCount,
-    ...(maxProcessedCreatedAt !== undefined ? { maxProcessedCreatedAt } : {}),
+    ...(args.nextSinceIso !== undefined ? { nextSinceIso: args.nextSinceIso } : {}),
   };
 }

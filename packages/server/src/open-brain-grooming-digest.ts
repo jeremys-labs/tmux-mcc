@@ -1,4 +1,5 @@
 import { readDigestState, resolveDigestChannelId, resolveLastDecisionDigestPath, sendDiscordDigest, writeDigestState, writeLastDecisionDigest } from './services/open-brain-grooming-digest.js';
+import { fillMissingVectors, mailGroomingAlert, readOpenRouterBudget, runBudgetedGrooming } from './services/open-brain-grooming-budget.js';
 import { appendOpenBrainMeasurements, buildOpenBrainGroomingMeasurements } from './services/open-brain-measurements.js';
 import {
   buildPendingReviewDigest,
@@ -84,7 +85,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const result = await runScheduledGrooming({
+  const groom = () => runScheduledGrooming({
     actorAgent: 'eli',
     sinceIso,
     generatedAtIso,
@@ -94,7 +95,26 @@ async function main(): Promise<void> {
   });
 
   if (dryRun) {
-    process.stdout.write(`${result.digest}\n`);
+    process.stdout.write(`${(await groom()).digest}\n`);
+    return;
+  }
+
+  const outcome = await runBudgetedGrooming(readDigestState(), generatedAtIso, {
+    fillVectors: fillMissingVectors,
+    readBudget: readOpenRouterBudget,
+    groom,
+    sendAlert: mailGroomingAlert,
+  });
+  if (outcome.failed) process.exitCode = 1;
+  process.stdout.write(`Missing search vectors: ${outcome.vectors}\n`);
+  const { result } = outcome;
+  if (!result) {
+    writeDigestState({
+      ...readDigestState(),
+      classifierFailureCycles: outcome.classifierFailureCycles,
+      alertsSent: outcome.alertsSent,
+    });
+    process.stdout.write(`Sorting skipped: ${outcome.skipped}. Waiting messages stay where they are.\n`);
     return;
   }
 
@@ -102,16 +122,13 @@ async function main(): Promise<void> {
     result.summary.itemNeedsReview;
   const hasAnyActivity = result.rawCaptureCount > 0;
   const state = readDigestState();
-  // Advance the cursor to the highest created_at observed in this batch, not
-  // wall-clock `now()`. The fetch is bounded by a per-call row limit; jumping
-  // straight to `now()` orphans every row past the limit and the hourly cron
-  // never picks them up. Falling back to generatedAtIso is safe when the batch
-  // was empty (nothing left to process).
-  const lastRunIso = result.maxProcessedCreatedAt ?? generatedAtIso;
+  // Never jump past a row that is still waiting: the hourly job would not look at it again.
+  const lastRunIso = result.nextSinceIso ?? generatedAtIso;
   const nextState = {
     ...state,
     lastRunIso,
-    classifierFailureCycles: result.classifierFailureCycles,
+    classifierFailureCycles: outcome.classifierFailureCycles,
+    alertsSent: outcome.alertsSent,
     retryQueue: result.retryQueue,
     pendingReviewCandidates: mergeReviewCandidates(
       state.pendingReviewCandidates,
