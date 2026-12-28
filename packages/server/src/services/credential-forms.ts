@@ -10,8 +10,11 @@
 // A `(?<!...)` in front of a repeat makes it start once for each word. Without it a long a.a.a.a. takes seconds.
 
 const MARKER = "[REDACTED]";
-/** Stands for the marker while we work: one character that no text has. The marker itself is long enough to look like a value. */
-const OUT = "\uFDD0";
+/**
+ * Stands for the marker while we work: a character that no text has, and the bracket, because the list stops at one.
+ * The marker itself is long enough to look like a value.
+ */
+const OUT = "\uFDD0]";
 /** Where a password is kept is not a password. */
 const KEPT_AT = "op://|1Password";
 /** Quoted or not. A variable ($TOKEN) or a placeholder (<token>) is no value. */
@@ -58,14 +61,16 @@ const FORMS: [RegExp, string][] = [
   [new RegExp(`(${SECRET}\\\\["']\\s*:\\s*\\\\["'])[^"'\\\\]+`, "gi"), `$1${OUT}`],
 ];
 
+/** A private key, PEM or PGP. */
+const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
 /**
- * A private key, PEM or PGP. Without its end (a text that was cut) only the lines that look like key material go,
- * so a sentence about "-----BEGIN PRIVATE KEY-----" keeps the rest of its text.
+ * One without its end, because the text was cut. Only the lines that look like key material go, so a sentence about
+ * "-----BEGIN PRIVATE KEY-----" keeps the rest of its text. The list may have taken the `-----BEGIN` already.
  */
-const LINE_END = "(?:\\s|\\\\+[nr])";
-const PRIVATE_KEY = new RegExp(
-  "-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\\s\\S])*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----" +
-    `|${LINE_END}*(?:[\\w-]+: [^\\n\\\\]*${LINE_END}+){0,5}(?:[A-Za-z0-9+/=]{16,}${LINE_END}*)+)`,
+const LINE_END = "(?:\\s|\\\\+[nr]\\0?)";
+const CUT_PRIVATE_KEY = new RegExp(
+  "(?:-----BEGIN|\uFDD0\\]) [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----" +
+    `${LINE_END}*(?:[\\w-]+: [^\\n\\\\]*${LINE_END}+){0,5}(?:[A-Za-z0-9+/=]{16,}${LINE_END}*)+`,
   "g",
 );
 
@@ -99,13 +104,17 @@ export function countKeptCodes(text: string): number {
   return eachCode(text, MARKER).kept;
 }
 
-/** `others` blanks by the list of the caller. It runs in the middle, because that needs the same preparation. */
+/**
+ * `others` blanks by the list of the caller. It runs first and on the text as it is, so that nothing it catches gets
+ * through because of the forms: one that took a piece out of `password=nsec1...!1234` would leave too little for the list.
+ */
 export function blankForms(text: string, others: (text: string) => string): string {
-  // First: a pattern for `private_key": "-----BEGIN` would take the start of a key and leave the rest.
-  let out = text.replaceAll(MARKER, OUT).replace(PRIVATE_KEY, OUT);
+  const list = (part: string) => others(part).replaceAll(MARKER, OUT);
+  // Only whole private keys go before it: its pattern for `private_key": "-----BEGIN` would take the start and leave the rest.
+  let out = list(text.replaceAll(MARKER, OUT).replace(PRIVATE_KEY, OUT));
   // Inside JSON or a program a new line is the letters \n, and `\npassword` is one word for a pattern. The same goes for
   // a color, such as \u001b[32m, and for %0A in an address. A NUL parts them; no stored text can have one of its own.
-  out = out.replace(/\\(?:(?:u001b|x1b|033|e)\[[\d;]*m|u000[9ad]|[nrtfv])|%0[9ad]/gi, "$&\0");
+  out = list(out.replace(/\\(?:(?:u001b|x1b|033|e)\[[\d;]*m|u000[9ad]|[nrtfv])|%0[9ad]/gi, "$&\0")).replace(CUT_PRIVATE_KEY, OUT);
   for (const [pattern, to] of FORMS) out = out.replace(pattern, to);
-  return eachCode(others(out), OUT).text.replaceAll("\0", "").replaceAll(OUT, MARKER);
+  return eachCode(out, OUT).text.replaceAll("\0", "").replaceAll(OUT, MARKER);
 }
