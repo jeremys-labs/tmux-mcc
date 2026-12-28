@@ -7,7 +7,7 @@ import type { GroomingScheduledResult } from './open-brain-grooming-schedule.js'
 const DEFAULT_OPEN_BRAIN_ENV_PATH = '/Volumes/Repo-Drive/src/open-brain/credentials/ob1.env';
 const AGENT_MAIL_DIR = '/Volumes/Repo-Drive/agents/SHARED/agent-mail';
 
-/** Kept for saving and searching memory, which use the same key and stop for every agent at zero. */
+/** Kept for search vectors, which use the same key. At zero, meaning-based search stops for every agent. */
 export const BUDGET_FLOOR_USD = 0.05;
 /** The most one run should cost, so a run that starts above the floor also ends above it. */
 export const RUN_RESERVE_USD = 0.02;
@@ -182,7 +182,7 @@ export async function runBudgetedGrooming(
     // and another if a raised limit runs low too.
     await alertOnce('lowBudget', `${nowIso.slice(0, 7)}:${budget.limit}`, {
       subject: 'Memory key: less than 20 percent of the monthly limit is left',
-      body: `${budget.remaining.toFixed(3)} of ${budget.limit} dollars is left on the OpenRouter key until the first of the month. At zero, saving and searching memory stop for every agent.${skipped ? '\n\nSorting is already switched off to protect what is left.' : ''}`,
+      body: `${budget.remaining.toFixed(3)} of ${budget.limit} dollars is left on the OpenRouter key until the first of the month. At zero, meaning-based search stops for every agent. Messages are still saved, and word search still works.${skipped ? '\n\nSorting is already switched off to protect what is left.' : ''}`,
     });
   }
   const setAside = setAsideTotal(vectors);

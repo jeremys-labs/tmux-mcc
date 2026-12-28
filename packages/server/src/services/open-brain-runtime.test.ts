@@ -358,6 +358,7 @@ describe('open brain runtime', () => {
     expect(body.params.arguments.scope).toBe('raw_capture');
     expect(body.params.arguments.authority).toBe('raw_capture');
     expect(body.params.arguments.source_ref).toBe('discord:m1');
+    expect(body.params.arguments).toMatchObject({ author: 'Jeremy', author_id: 'u1' });
     expect(body.params.arguments.content).toBe('Proceed');
     expect(body.params.arguments.content).not.toContain('Raw capture candidate');
     expect(body.params.arguments.content).not.toContain('This is a candidate');
@@ -581,6 +582,22 @@ describe('open brain runtime', () => {
     expect(body.params.arguments.source_ref).toBe('claude-prompt:s1:p1');
     expect(body.params.arguments.content).toBe('Ship it');
     expect(body.params.arguments.content).not.toContain('<channel source=');
+  });
+
+  it.each([
+    ['a delivered message', '[Messaging Gateway] Discord message routed for remy.\n\n<channel source="discord" chat_id="1" user="alison059940" ts="x" user_id="1395544789562298419">No soup</channel>', { author: 'Alison', author_id: '1395544789562298419' }],
+    ['a name quoted in the injected context', '<answer_context><channel source="discord" user="alison059940" user_id="1395544789562298419">old</channel></answer_context>\n<channel source="discord" user="kingclueless_" user_id="1030632000756920371">Hi</channel>', { author: 'Jeremy', author_id: '1030632000756920371' }],
+    ['a phone message', '<channel source="bluebubbles" user="+15550100">Hi</channel>', { author: undefined, author_id: undefined }],
+    ['a prompt typed locally', 'Look at this: hello', { author: undefined, author_id: undefined }],
+  ])('names the sender of %s', async (_name, prompt, expected) => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      text: async () => 'data: {"result":{"content":[{"type":"text","text":"captured"}]},"jsonrpc":"2.0","id":1}\n\n',
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    await captureClaudePromptEvent({ agentId: 'remy', endpointUrl: 'https://example.test/open-brain', agentMemoryKey: 'k' }, prompt, { session_id: 's', prompt_id: 'p' });
+    const args = JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string).params.arguments;
+    expect({ author: args.author, author_id: args.author_id }).toEqual(expected);
   });
 
   it('strips injected answer-context envelopes before capturing prompts', async () => {
