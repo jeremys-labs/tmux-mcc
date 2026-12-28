@@ -1,5 +1,6 @@
 import fs from 'fs';
 import { execFile } from 'child_process';
+import { callOpenBrainTool, resolveOpenBrainGroomingConfig } from './open-brain-runtime.js';
 import type { GroomingDigestState } from './open-brain-grooming-digest.js';
 import type { GroomingScheduledResult } from './open-brain-grooming-schedule.js';
 
@@ -30,11 +31,15 @@ export interface BudgetedGroomingOutcome {
   classifierFailureCycles: number;
   alertsSent: NonNullable<GroomingDigestState['alertsSent']>;
   skipped?: string;
+  /** What the vector fill-in did, for the job's output. */
+  vectors: string;
   /** True from the third bad run in a row, or when an alert could not be delivered. */
   failed: boolean;
 }
 
 export interface BudgetedGroomingDependencies {
+  /** Adds search vectors to rows saved while the paid service was down. */
+  fillVectors: () => Promise<string>;
   readBudget: () => Promise<KeyBudget>;
   groom: () => Promise<GroomingScheduledResult>;
   sendAlert: (alert: GroomingAlert) => Promise<void>;
@@ -55,6 +60,12 @@ export async function readOpenRouterBudget(): Promise<KeyBudget> {
     throw new Error('OpenRouter key check returned no balance');
   }
   return { remaining: data.limit_remaining, limit: data.limit };
+}
+
+export async function fillMissingVectors(): Promise<string> {
+  const config = resolveOpenBrainGroomingConfig();
+  if (!config) throw new Error('Open Brain grooming-bot config is missing');
+  return (await callOpenBrainTool(config, 'fill_missing_embeddings', { agent_id: config.agentId, limit: 100 })).text;
 }
 
 export async function mailGroomingAlert(alert: GroomingAlert): Promise<void> {
@@ -83,6 +94,9 @@ export async function runBudgetedGrooming(
   nowIso: string,
   dependencies: BudgetedGroomingDependencies,
 ): Promise<BudgetedGroomingOutcome> {
+  // First, and even below the floor: finishing a save is what the floor is kept for.
+  const vectors = await dependencies.fillVectors().catch((error) => `failed (${String(error).slice(0, 200)})`);
+
   let budget: KeyBudget | null = null;
   let result: GroomingScheduledResult | null = null;
   let skipped: string | undefined;
@@ -136,5 +150,5 @@ export async function runBudgetedGrooming(
     });
   }
 
-  return { result, classifierFailureCycles: cycles, alertsSent, skipped, failed };
+  return { result, classifierFailureCycles: cycles, alertsSent, skipped, vectors, failed };
 }

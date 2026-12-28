@@ -1,5 +1,5 @@
 import { readDigestState, resolveDigestChannelId, resolveLastDecisionDigestPath, sendDiscordDigest, writeDigestState, writeLastDecisionDigest } from './services/open-brain-grooming-digest.js';
-import { mailGroomingAlert, readOpenRouterBudget, runBudgetedGrooming } from './services/open-brain-grooming-budget.js';
+import { fillMissingVectors, mailGroomingAlert, readOpenRouterBudget, runBudgetedGrooming } from './services/open-brain-grooming-budget.js';
 import { appendOpenBrainMeasurements, buildOpenBrainGroomingMeasurements } from './services/open-brain-measurements.js';
 import {
   buildPendingReviewDigest,
@@ -100,11 +100,13 @@ async function main(): Promise<void> {
   }
 
   const outcome = await runBudgetedGrooming(readDigestState(), generatedAtIso, {
+    fillVectors: fillMissingVectors,
     readBudget: readOpenRouterBudget,
     groom,
     sendAlert: mailGroomingAlert,
   });
   if (outcome.failed) process.exitCode = 1;
+  process.stdout.write(`Missing search vectors: ${outcome.vectors}\n`);
   const { result } = outcome;
   if (!result) {
     writeDigestState({

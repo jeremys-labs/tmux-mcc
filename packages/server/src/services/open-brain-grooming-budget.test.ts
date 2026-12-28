@@ -27,8 +27,10 @@ function setup(rows: GroomingRawCaptureRow[], remaining: number | Error, classif
   const alerts: GroomingAlert[] = [];
   const sorted: string[] = [];
   const model = vi.fn(classify);
+  const fillVectors = vi.fn(async () => '{"filled":2}');
   const run = (state: GroomingDigestState, sendAlert = async (alert: GroomingAlert) => { alerts.push(alert); }) =>
     runBudgetedGrooming(state, NOW, {
+      fillVectors,
       readBudget: async () => {
         if (remaining instanceof Error) throw remaining;
         return { remaining, limit: 5 };
@@ -46,7 +48,7 @@ function setup(rows: GroomingRawCaptureRow[], remaining: number | Error, classif
       }),
       sendAlert,
     });
-  return { alerts, sorted, model, run };
+  return { alerts, sorted, model, fillVectors, run };
 }
 const keep = async () => ({ action: 'auto_promote_project', scope: 'project', reason: 'durable' });
 const down = async () => { throw new Error('OpenRouter classifier failed: 402'); };
@@ -73,6 +75,18 @@ describe('budgeted grooming', () => {
     const enough = setup([row('a', 'discord', '10')], 0.071, keep);
     await enough.run(since);
     expect(enough.model).toHaveBeenCalledTimes(1);
+  });
+
+  it('fills in missing search vectors even when sorting is skipped, and sorts even when that fails', async () => {
+    const low = setup([row('a', 'discord', '10')], 0.01, keep);
+    expect((await low.run(since)).vectors).toBe('{"filled":2}');
+    expect(low.fillVectors).toHaveBeenCalledTimes(1);
+
+    const broken = setup([row('a', 'discord', '10')], 4, keep);
+    broken.fillVectors.mockRejectedValueOnce(new Error('tool missing'));
+    const outcome = await broken.run(since);
+    expect(outcome.vectors).toContain('tool missing');
+    expect(broken.sorted).toEqual(['a']);
   });
 
   it('sorts Discord first, then newest mail, and never moves past a row still waiting', async () => {
