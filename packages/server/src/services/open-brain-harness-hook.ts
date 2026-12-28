@@ -19,6 +19,7 @@ import {
   resolveOpenBrainRuntimeConfig,
   searchStartupMemory,
 } from './open-brain-runtime.js';
+import { mentionsPrivateChannel } from './private-channels.js';
 
 export {
   extractPromptText,
@@ -53,7 +54,8 @@ export async function runOpenBrainHarnessHook(input: RunOpenBrainHookInput): Pro
       if (shouldSkipWrapperInjectedAnswerContext(agentKey, promptText)) {
         return '';
       }
-      const config = resolveOpenBrainRuntimeConfig(agentKey);
+      // Without a config the prompt is neither saved nor used as a memory search.
+      const config = mentionsPrivateChannel(promptText) ? null : resolveOpenBrainRuntimeConfig(agentKey);
       if (config) {
         await captureClaudePromptEvent(config, promptText, payload).catch((error) => {
           process.stderr.write(`[open-brain-hook] prompt capture failed: ${String(error)}\n`);
@@ -69,6 +71,7 @@ export async function runOpenBrainHarnessHook(input: RunOpenBrainHookInput): Pro
     },
 
     async captureEvent(agentKey, eventName, payload) {
+      if (mentionsPrivateChannel(JSON.stringify(payload))) return;
       const config = resolveOpenBrainRuntimeConfig(agentKey);
       if (!config) return;
       await captureClaudeHookEvent(config, eventName, payload);
