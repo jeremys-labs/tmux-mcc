@@ -580,7 +580,7 @@ describe('open brain runtime', () => {
     expect(body.params.arguments.project).toBe('frontdesk');
     expect(body.params.arguments.source_type).toBe('claude_prompt');
     expect(body.params.arguments.source_ref).toBe('claude-prompt:s1:p1');
-    expect(body.params.arguments.content).toBe('Ship it');
+    expect(body.params.arguments.content).toMatch(/^Prompt to Marcus in Discord, \d{4}-\d\d-\d\d [\d:]{8} ET\n\nShip it$/);
     expect(body.params.arguments.content).not.toContain('<channel source=');
   });
 
@@ -624,7 +624,7 @@ describe('open brain runtime', () => {
     expect(body.params.arguments.content).not.toContain('<channel');
     expect(body.params.arguments.content).not.toContain('shared_team');
     expect(body.params.arguments.content).not.toContain('source_of_truth');
-    expect(body.params.arguments.content).toBe('What tire size on a Honda Insight?');
+    expect(body.params.arguments.content).toMatch(/ ET\n\nWhat tire size on a Honda Insight\?$/);
     expect(body.params.arguments.content).toContain('Honda Insight');
     expect(body.params.arguments.project).toBe('agent:isla');
   });

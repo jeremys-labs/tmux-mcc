@@ -17,10 +17,22 @@ export function discordAuthor(accountName: string | undefined, accountId: string
   return { ...(author ? { author } : {}), ...(accountId ? { author_id: accountId } : {}) };
 }
 
-/** The sender of a prompt the messaging gateway delivered, or nothing for a prompt typed locally. */
-export function gatewayPromptAuthor(prompt: string): MessageAuthor {
+/** Where a message was written, so equal texts stay apart and a bare "Yes" can be placed later. */
+export interface MessageOrigin {
+  place?: string;
+  at?: string | number;
+  ref?: string;
+  replyingTo?: string;
+}
+
+/** The sender and origin of a prompt the messaging gateway delivered, or nothing for a prompt typed locally. */
+export function gatewayPromptOrigin(prompt: string): MessageAuthor & { origin?: MessageOrigin } {
   // Only the first tag, and only in front of the message, so quoted text can't name an author.
   const tag = prompt.match(/^[^<]*<channel\s([^>]*)>/)?.[1];
   if (!tag || !/\bsource="discord"/.test(tag)) return {};
-  return discordAuthor(tag.match(/\buser="([^"]*)"/)?.[1], tag.match(/\buser_id="(\d+)"/)?.[1]);
+  const messageId = tag.match(/\bmessage_id="(\d+)"/)?.[1];
+  return {
+    ...discordAuthor(tag.match(/\buser="([^"]*)"/)?.[1], tag.match(/\buser_id="(\d+)"/)?.[1]),
+    origin: { place: 'Discord', at: tag.match(/\bts="([^"]*)"/)?.[1], ref: messageId && `message ${messageId}` },
+  };
 }
