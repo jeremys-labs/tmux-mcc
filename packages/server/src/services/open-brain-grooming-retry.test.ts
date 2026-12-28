@@ -31,7 +31,7 @@ type TestDependencies = NonNullable<Parameters<typeof runScheduledGrooming>[0]['
 function dependencies(overrides: Partial<TestDependencies> = {}): TestDependencies {
   return {
     readState: () => ({}),
-    fetchSince: async () => [row],
+    fetchWaiting: async () => [row],
     fetchByIds: async () => [],
     classifyWithOpenBrain: async () => ({
       action: 'auto_promote_private' as const,
@@ -59,7 +59,7 @@ describe('open brain grooming retry queue', () => {
       }),
     });
 
-    expect(result.maxProcessedCreatedAt).toBe(row.created_at);
+    expect(result.nextSinceIso).toBe(row.created_at);
     expect(result.classifierFailureCount).toBe(1);
     expect(result.retryQueue).toEqual([{
       rowId: 'row-1',
@@ -95,7 +95,7 @@ describe('open brain grooming retry queue', () => {
       actorAgent: 'zara',
       generatedAtIso: '2026-11-03T13:00:00.000Z',
       dependencies: dependencies({
-        fetchSince: async () => [row, { ...row, id: 'row-2' }],
+        fetchWaiting: async () => [row, { ...row, id: 'row-2' }],
         applyItem,
       }),
     });
@@ -120,7 +120,7 @@ describe('open brain grooming retry queue', () => {
             lastError: 'prior failure',
           }],
         }),
-        fetchSince: async () => [],
+        fetchWaiting: async () => [],
         fetchByIds: async () => [row],
         classifyWithOpenBrain: async () => { throw new Error('classifier unavailable'); },
         patchMetadata,

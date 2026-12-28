@@ -43,7 +43,7 @@ async function groom(messages: [string, Verdict | null][], sourceType = 'discord
   const result = await runScheduledGrooming({
     actorAgent: 'eli',
     generatedAtIso: '2026-12-27T13:00:00.000Z',
-    dependencies: { readState: () => ({}), fetchSince: async () => structuredClone(rows), fetchByIds: async () => [] },
+    dependencies: { readState: () => ({}), fetchWaiting: async () => structuredClone(rows), fetchByIds: async () => [] },
   });
   return {
     status: Object.fromEntries(rows.map((row) => [row.content, row.metadata.grooming_status])),

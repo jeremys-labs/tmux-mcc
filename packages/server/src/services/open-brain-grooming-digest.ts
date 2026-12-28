@@ -38,6 +38,8 @@ export interface GroomingDigestState {
   retryQueue?: GroomingRetryEntry[];
   pendingReviewCandidates?: unknown[];
   lastDecisionDigestIso?: string;
+  /** What each alert was last sent for, so one problem is reported once. */
+  alertsSent?: { failing?: string; lowBudget?: string; retiredModel?: string };
 }
 
 export interface GroomingRetryEntry {
@@ -146,6 +148,30 @@ export async function fetchRawCapturesSince(sinceIso: string, limit = 80): Promi
   });
   const parsed = JSON.parse(result.text) as { rows?: RawCaptureRow[] };
   return filterRestrictedRows(parsed.rows ?? []);
+}
+
+/** Every raw capture still waiting since `sinceIso`, oldest first, across all pages. */
+export async function fetchAllRawCapturesSince(sinceIso: string): Promise<RawCaptureRow[]> {
+  const groomingConfig = resolveOpenBrainGroomingConfig();
+  if (!groomingConfig) {
+    throw new Error('Open Brain grooming-bot config is missing. Set OPEN_BRAIN_GROOMING_AGENT_MEMORY_KEY.');
+  }
+  const rows: RawCaptureRow[] = [];
+  type Cursor = { created_at: string; id: string } | null;
+  let cursor: Cursor = null;
+  do {
+    const after: Cursor = cursor;
+    const result = await callOpenBrainTool(groomingConfig, 'list_agent_raw_captures', {
+      agent_id: groomingConfig.agentId,
+      since: sinceIso,
+      limit: 200,
+      ...(after ? { after_created_at: after.created_at, after_id: after.id } : {}),
+    });
+    const page = JSON.parse(result.text) as { rows?: RawCaptureRow[]; next_cursor?: Cursor };
+    rows.push(...(page.rows ?? []));
+    cursor = page.next_cursor ?? null;
+  } while (cursor);
+  return filterRestrictedRows(rows);
 }
 
 export async function fetchRawCapturesBySourceRefs(sourceRefs: string[]): Promise<RawCaptureRow[]> {
