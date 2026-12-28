@@ -5,6 +5,7 @@ import type { AgentMailMessage } from '@agent-comms/mailbox';
 import { callAgentMemoryServiceTool, withSaveRetry } from '@agent-system/agent-memory';
 import type { CodexBridgeInboxEntry } from '../types/codex-bridge.js';
 import { discordAuthor, gatewayPromptAuthor } from './discord-authors.js';
+import { memoriesFromNotice, type PromptMemory } from './machine-notices.js';
 import { redactPayload } from './open-brain-hook-helpers.js';
 
 const DEFAULT_OPEN_BRAIN_ENV_PATH = '/Volumes/Repo-Drive/src/open-brain/credentials/ob1.env';
@@ -515,8 +516,25 @@ export async function captureClaudePromptEvent(
   promptText: string,
   payload: Record<string, unknown>,
 ): Promise<void> {
+  // Read before any clean-up: that changes spacing, and a notice carries JSON.
+  const fromNotice = memoriesFromNotice(promptText);
+  if (fromNotice) {
+    for (const memory of fromNotice) {
+      const content = normalizeCapturedText(stripInjectedContext(memory.content));
+      if (content) await savePrompt(config, payload, { ...memory, content });
+    }
+    return;
+  }
   const cleaned = normalizeCapturedText(stripInjectedContext(normalizeCapturedText(promptText)));
   if (!cleaned) return;
+  await savePrompt(config, payload, { ...gatewayPromptAuthor(stripInjectedContext(promptText)), content: cleaned });
+}
+
+async function savePrompt(
+  config: OpenBrainRuntimeConfig,
+  payload: Record<string, unknown>,
+  memory: PromptMemory,
+): Promise<void> {
   const sessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
   const promptId = typeof payload.prompt_id === 'string'
     ? payload.prompt_id
@@ -538,9 +556,8 @@ export async function captureClaudePromptEvent(
       authority: 'context',
       confidence: OWN_AGENT_CONFIDENCE,
       source_type: 'claude_prompt',
-      source_ref: stablePromptSourceRef(sessionId, promptId, cleaned),
-      ...gatewayPromptAuthor(stripInjectedContext(promptText)),
-      content: cleaned,
+      source_ref: stablePromptSourceRef(sessionId, promptId, memory.content),
+      ...memory,
     },
     'claude_prompt',
   );

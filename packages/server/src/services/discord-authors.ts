@@ -3,6 +3,8 @@ const NAMES: Record<string, string> = {
   '1030632000756920371': 'Jeremy',
   '1395544789562298419': 'Alison',
   '481114650050691073': 'Tom',
+  // Claudy, an agent, writes through this account too, so it isn't simply Mike.
+  '1089264943511117955': "Mike's account (edgeanalytics_33)",
 };
 
 export interface MessageAuthor {

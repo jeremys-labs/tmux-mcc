@@ -9,7 +9,7 @@ vi.mock('./open-brain-runtime.js', async (original) => ({
 const JOBS = '0fba9456-db21-4775-9710-6df421e8db21';
 const OTHER = '4dc2d2a2-6e6b-4745-9153-d3d5a3fe48ab';
 const notice = (channel: string) =>
-  `[Event Inbox] New buzz event for nova.\nid: 1\ntype: buzz.message\nroute: ${channel}\nsummary: Buzz message from abc: The interview went well`;
+  `[Event Inbox] New buzz event for nova.\nid: 1\ntype: buzz.message\nroute: ${channel}\nsummary: Buzz message from bcba84a083c5…: The interview went well`;
 let sent: string[] = [];
 
 beforeEach(() => {
