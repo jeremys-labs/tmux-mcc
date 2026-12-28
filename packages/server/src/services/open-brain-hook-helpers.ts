@@ -119,7 +119,7 @@ const DEFAULT_REDACTION_PATTERNS: RegExp[] = [
   /\b[A-Z][A-Z0-9_]*(?:PASSWORD|PASSPHRASE|SECRET(?:_KEY)?|API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|AUTH_TOKEN|BOT_TOKEN|PRIVATE_KEY|CREDENTIALS?)[A-Z0-9_]*\s*=\s*["']?[^\s"',;}\]]{8,}/g,
   /\b(?:password|passwd|pwd|passphrase|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|bot[_-]?token)\s*["']?\s*[:=]\s*["']?[^\s"',;}\]]{8,}/gi,
   /(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]*(?:password|passphrase|passwd|pwd|secret|credentials?|token|api[_-]?key|private[_-]?key)\s*["']?\s*[:=]\s*["']?[^\s"',;}\]]{8,}/gi,
-  /(?:(?<![A-Za-z0-9_.-])[_.-]*(?!(?<![\p{ID_Continue}\p{Join_Control}.-])(?:[Mm]onkey|[Tt]urkey|[Hh]ockey|[Dd]onkey|[Ww]hiskey|[Jj]ockey|[Ll]ackey|[Mm]alarkey|[Mm]ickey|[Hh]ickey|[Dd]ickey|[Pp]okey|[Hh]okey|[Ff]lunkey|[Ss]mokey|[Ll]owkey|[Dd]oohickey)(?![\p{ID_Continue}\p{Join_Control}.-]))[A-Za-z0-9][A-Za-z0-9_.-]*[Kk][Ee][Yy]|\b[Jj][Ww][Tt]|\b[Pp][Aa][Tt])\s*["']?\s*[:=]\s*["']?(?=[^\s"',;}\]]*[A-Z])(?=[^\s"',;}\]]*[0-9])[^\s"',;}\]]{8,}/gu,
+  /(?:(?<![A-Za-z0-9_.-])(?:(?:_[A-Za-z0-9_]*)?[.-])*(?!(?<![\p{ID_Continue}\p{Join_Control}.-])(?:[Mm]onkey|[Tt]urkey|[Hh]ockey|[Dd]onkey|[Ww]hiskey|[Jj]ockey|[Ll]ackey|[Mm]alarkey|[Mm]ickey|[Hh]ickey|[Dd]ickey|[Pp]okey|[Hh]okey|[Ff]lunkey|[Ss]mokey|[Ll]owkey|[Dd]oohickey)(?![\p{ID_Continue}\p{Join_Control}.-]))[A-Za-z0-9][A-Za-z0-9_.-]*[Kk][Ee][Yy]|\b[Jj][Ww][Tt]|\b[Pp][Aa][Tt])\s*["']?\s*[:=]\s*["']?(?=[^\s"',;}\]]*[A-Z])(?=[^\s"',;}\]]*[0-9])[^\s"',;}\]]{8,}/gu,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
 ];
 
@@ -151,7 +151,7 @@ function isSensitiveKey(key: string): boolean {
 
 export function redactString(value: string, patterns: RegExp[] = DEFAULT_REDACTION_PATTERNS): string {
   if (typeof value !== 'string') return value;
-  return blankForms(value, (text) => patterns.reduce((out, pattern) => out.replace(pattern, REDACTION_MARKER), text));
+  return blankForms(value, patterns);
 }
 
 export function redactPayload<T>(payload: T, patterns: RegExp[] = DEFAULT_REDACTION_PATTERNS): T {
