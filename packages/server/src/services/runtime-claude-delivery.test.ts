@@ -329,6 +329,23 @@ describe('delivering a prompt to Claude', () => {
     expect(claude).toMatchObject({ typed: [], enters: 0 });
   });
 
+  it('does not type when a key comes during the step before typing (model switch, 1.5 s)', async () => {
+    const claude = new FakeClaude();
+    const delivery = claude.delivery();
+    await expect(delivery.deliver({ ...mail(), onBeforeType: () => claude.press() })).rejects.toThrow('someone is typing');
+    expect(claude).toMatchObject({ typed: [], enters: 0 });
+    await delivery.deliver(mail());
+    expect(claude.typed).toHaveLength(1);
+  });
+
+  it('does not press Enter again when a key came while it was typing', async () => {
+    const claude = new FakeClaude();
+    claude.loseEnters = 1_000;
+    const delivery = claude.delivery({ typePrompt: async (prompt) => { await claude.type(prompt); claude.press(); } });
+    await expect(delivery.deliver(mail())).rejects.toThrow('our text is in the input box');
+    expect(claude.enters).toBe(1);
+  });
+
   it('types a lost text again', async () => {
     const claude = new FakeClaude();
     claude.swallow = 1;

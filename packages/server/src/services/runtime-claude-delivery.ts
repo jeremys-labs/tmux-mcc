@@ -361,10 +361,13 @@ export function createClaudeDelivery(options: ClaudeDeliveryOptions): ClaudeDeli
       if (!canType(screen, Boolean(request.bypassIdleGate))) {
         throw new ClaudeNotDeliveredError(request.key, describe(screen, attempt.typed, 'absent'), screen?.working ?? false);
       }
+      // Counted before the hook: it can take seconds, and keys held back meanwhile land in the box after our text.
+      const before = keystrokes();
       await request.onBeforeType?.();
+      if (keystrokes() !== before) throw new ClaudeNotDeliveredError(request.key, 'someone is typing', false);
       attempt.typings += 1;
       attempt.typed = request.prompt;
-      attempt.keystrokes = keystrokes();
+      attempt.keystrokes = before;
       await options.typePrompt(request.prompt);
     });
   }
