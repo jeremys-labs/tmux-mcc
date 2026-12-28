@@ -16,52 +16,59 @@ const KEPT_AT = "op://|1Password";
 const VALUE = `(?!["']?(?:[$<]|${KEPT_AT}))(?:"[^"\\n]+"|'[^'\\n]+'|[^\\s"']+)`;
 /** The same after a word that is also used in sentences: not a small word, and at least 6 long. */
 const PLAIN_VALUE = `(?!(?:option|options|argument|flag|flags|value|which|because|should|instead|before|without|parameter|is|to)\\b)(?!["']?(?:[$<]|${KEPT_AT}))(?:"[^"\\n]+"|'[^'\\n]+'|[^\\s"']{6,})`;
-/** Between a program and its option, on one line. Not longer, so that no text can make this slow. */
-const NEAR = "[^\\n|;&]{0,200}?";
-/** Up to an option of curl. A backslash at the end of a line goes on with the next one. */
+/**
+ * Between a program and its option, in one command. A backslash at the end of a line goes on with the next one. Not longer,
+ * so that no text can make this slow. An address after curl may have a & in it.
+ */
+const NEAR = "(?:(?:[^\\n|;&\\\\]|\\\\[\\s\\S]){0,200}?\\s)?";
 const CURL = "\\bcurl\\s(?:(?:[^\\n\\\\]|\\\\[\\s\\S]){0,300}?\\s)?";
 const COOKIE = `(?:"[^"\\n]*=[^"\\n]*"|'[^'\\n]*=[^'\\n]*'|[^\\s"'=]+=\\S+)`;
 const SECRET = "(?:passw\\w*|passphrase|token|secret|api[_-]?key)";
 
-/** What stands in front of the value is group 1, and stays. */
-const FORMS: RegExp[] = [
-  /\b(?:tvly-|nsec1)[\w-]{8,}/gi,
+/** What stands in front of a value and stays, the value, and the flags. */
+const FORMS: RegExp[] = ([
+  ["", /\b(?:tvly-|nsec1)[\w-]{8,}/, "gi"],
   // A login in an address.
-  /(:\/\/[^\s/@:]*:)(?![$<])[^\s/@]+(?=@)/g,
+  [/:\/\/[^\s/@:]*:/, /(?![$<])[^\s/@]+(?=@)/, "g"],
   // The addresses of the TV provider: name and password, then a number.
-  /(\/(?:movie|series|live|timeshift)\/)(?!\[REDACTED\])[^\s/]+\/[^\s/]+(?=\/\d)/gi,
+  [/\/(?:movie|series|live|timeshift)\//, /(?!\[REDACTED\])[^\s/]+\/[^\s/]+(?=\/\d)/, "gi"],
   // The short form has no such word, so not on this machine and not for a path that programs use.
-  /(:\/\/(?!(?:localhost|127\.[\d.]+):)[^\s/:@]+:\d+\/)(?!(?:api|v\d+|items|users|shows|videos|repos)\/)[^\s/]+\/[^\s/]+(?=\/\d+(?:\.\w+)?(?:[\s"'?|<>)\]\\,;]|$))/gi,
-  /(\/api\/webhooks\/\d+\/)[\w-]+/gi,
+  [/:\/\/(?!(?:localhost|127\.[\d.]+):)[^\s/:@]+:\d+\//, /(?!(?:api|v\d+|items|users|shows|videos|repos)\/)[^\s/]+\/[^\s/]+(?=\/\d+(?:\.\w+)?(?:[\s"'?|<>)\]\\,;]|$))/, "gi"],
+  [/\/api\/webhooks\/\d+\//, /[\w-]+/, "gi"],
   // curl -u name:password. Not an address, a date format (date -u +%H:%M) or two numbers (docker -u 1000:1000).
-  /(\s(?:-u\s+|--user[\s=]+)["']?(?!\+|\d+:\d+(?!\S))[^\s:"']+:)(?!\/\/|[$<])[^\s"']+/g,
-  new RegExp(`(${CURL}-u["']?(?!\\+)[^\\s:"'-][^\\s:"']*:)(?!//|[$<])[^\\s"']+`, "g"),
+  [/\s(?:-u\s+|--user[\s=]+)["']?(?!\+|\d+:\d+(?!\S))[^\s:"']+:/, /(?!\/\/|[$<])[^\s"']+/, "g"],
+  [`${CURL}-u["']?(?!\\+)[^\\s:"'-][^\\s:"']*:`, `(?!//|[$<])[^\\s"']+`, "g"],
   // A cookie. The short option only after curl, because `git checkout -b fix=login` and `go build -buildmode=pie` have it too.
-  new RegExp(`(${CURL}-b\\s*)${COOKIE}`, "g"),
-  new RegExp(`((?<![\\w-])--cookie[\\s=]+)${COOKIE}`, "g"),
-  new RegExp(`((?<![\\w-])--[\\w-]*${SECRET}[\\s=]+)${PLAIN_VALUE}`, "gi"),
-  new RegExp(`((?<![\\w-])--(?:[\\w-]*-)?key[\\s=]+["']?)(?=[^\\s"']*\\d)(?=[^\\s"']*[A-Za-z])[^\\s"'$<./]{12,}`, "gi"),
-  new RegExp(`(\\bsshpass\\s+-p\\s*)${VALUE}`, "g"),
-  new RegExp(`(\\b(?:mysql\\w*|mariadb[\\w-]*)\\s(?:${NEAR}\\s)?-p)${VALUE}`, "g"),
-  new RegExp(`(\\bssh-keygen\\s(?:${NEAR}\\s)?-[NP]\\s*)${VALUE}`, "g"),
+  [`${CURL}-b\\s*`, COOKIE, "g"],
+  [`(?<![\\w-])--cookie[\\s=]+`, COOKIE, "g"],
+  [`(?<![\\w-])--[\\w-]*${SECRET}[\\s=]+`, PLAIN_VALUE, "gi"],
+  [`(?<![\\w-])--(?:[\\w-]*-)?key[\\s=]+["']?`, `(?=[^\\s"']*\\d)(?=[^\\s"']*[A-Za-z])[^\\s"'$<./]{12,}`, "gi"],
+  [`\\bsshpass\\s+-p\\s*`, VALUE, "g"],
+  [`\\b(?:mysql\\w*|mariadb[\\w-]*)\\s${NEAR}-p`, VALUE, "g"],
+  [`\\bssh-keygen\\s${NEAR}-[NP]\\s*`, VALUE, "g"],
   // openssl. Not every "pass:", because "pass: 28 tests" is a result.
-  /(\s-pass(?:in|out)?\s+["']?pass:)[^\s"']+/g,
-  /((?<!\w)\w*_PASS\\?["']?\s*[=:]\s*\\?["']?)(?!\d+\b|true\b|false\b|[$<])[^\s"'\\,;]{4,}/gi,
+  [/\s-pass(?:in|out)?\s+["']?pass:/, /[^\s"']+/, "g"],
+  [/(?<!\w)\w*_PASS\\?["']?\s*[=:]\s*\\?["']?/, /(?!\d+\b|true\b|false\b|[$<])[^\s"'\\,;]{4,}/, "gi"],
   // In words. With a digit, because "the password manager" is no password.
-  new RegExp(`(\\b(?:password(?:\\s+(?:is|was):?)?\\s+|pw\\s*[:=]\\s*)["'\`]?)(?!${KEPT_AT})(?=[^\\s"'\`]*\\d)[^\\s"'\`]{6,}`, "gi"),
+  [`\\b(?:password(?:\\s+(?:is|was):?)?\\s+|pw\\s*[:=]\\s*)["'\`]?`, `(?!${KEPT_AT})(?=[^\\s"'\`]*\\d)[^\\s"'\`]{6,}`, "gi"],
   // .netrc. Without the start of such a line it may be a sentence: "the login page password reset".
-  new RegExp(`(\\b(?:machine\\s+\\S+|default)\\s+login\\s+\\S+\\s+password\\s+)(?!${KEPT_AT})\\S+`, "gi"),
-  new RegExp(`(\\blogin\\s+\\S+\\s+password\\s+)(?!${KEPT_AT})(?=\\S*\\d)\\S+`, "gi"),
-  new RegExp(`(\\bpassword for [^\\s:]+(?:://[^\\s:]+)?:\\s*)(?!\\s|${KEPT_AT})\\S+`, "gi"),
+  [`\\b(?:machine\\s+\\S+|default)\\s+login\\s+\\S+\\s+password\\s+`, `(?!${KEPT_AT})\\S+`, "gi"],
+  [`\\blogin\\s+\\S+\\s+password\\s+`, `(?!${KEPT_AT})(?=\\S*\\d)\\S+`, "gi"],
+  [`\\bpassword for [^\\s:]+(?:://[^\\s:]+)?:\\s*`, `(?!\\s|${KEPT_AT})\\S+`, "gi"],
   // A line of .pgpass, a table, and a settings file of macOS.
-  /^([^\s:]+:(?:\d+|\*):[^\s:]+:[^\s:]+:)\S+$/gm,
-  new RegExp(`(\\b${SECRET}\\s*\\|\\s*)(?=[^\\s|]*\\d)[^\\s|]{6,}`, "gi"),
-  new RegExp(`(<key>[^<\\n]{0,100}?${SECRET}[^<\\n]{0,100}</key>\\s*<string>)[^<]+`, "gi"),
-  /(\bcookie\\?["']?\s*[:=]\s*\\?["']?)(?=[^\s=;"']+=)[^"'\n]+/gi,
-  /(\bauthorization\\?["']?\s*[:=]\s*\\?["']?basic\s+)[\w+/=-]+/gi,
+  [/^[^\s:]+:(?:\d+|\*):[^\s:]+:[^\s:]+:/, /\S+$/, "gm"],
+  [`\\b${SECRET}\\s*\\|\\s*`, `(?=[^\\s|]*\\d)[^\\s|]{6,}`, "gi"],
+  [`<key>[^<\\n]{0,100}?${SECRET}[^<\\n]{0,100}</key>\\s*<string>\\s*`, `[^<]+`, "gi"],
+  [/\bcookie\\?["']?\s*[:=]\s*\\?["']?/, /(?=[^\s=;"']+=)[^"'\n]+/, "gi"],
+  [/\bauthorization\\?["']?\s*[:=]\s*\\?["']?basic\s+/, /[\w+/=-]+/, "gi"],
   // Inside a string of a program, quotes have a backslash.
-  new RegExp(`(${SECRET}\\\\["']\\s*:\\s*\\\\["'])[^"'\\\\]+`, "gi"),
-];
+  [`${SECRET}\\\\["']\\s*:\\s*\\\\["']`, `[^"'\\\\]+`, "gi"],
+] as [before: RegExp | string, value: RegExp | string, flags: string][]).map(([before, value, flags]) => {
+  const source = (part: RegExp | string) => typeof part === "string" ? part : part.source;
+  // Looks back, and doesn't take what stands in front along: in `ssh-keygen -p -N new -P old` both need the same start.
+  // Not in the middle of spaces, or each of a long row would look back over all the others.
+  return new RegExp(`(?!\\s)(?<=${source(before)})${source(value)}`, flags);
+});
 
 /** A private key, PEM or PGP. */
 const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:(?!-----BEGIN )[\s\S])*?-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----/g;
@@ -133,11 +140,7 @@ export function blankForms(text: string, list: RegExp[]): string {
       // As long as what it stands for, so that places stay the same. With the bracket of a marker, where a value ends.
       step = step.replace(pattern, (found) => "R".repeat(found.length - 1) + "]");
     }
-    add(PRIVATE_KEY, view);
-    add(CUT_PRIVATE_KEY, view);
-    for (const form of FORMS) {
-      for (const found of view.matchAll(form)) spans.push([found.index + (found[1]?.length ?? 0), found.index + found[0].length]);
-    }
+    for (const pattern of [PRIVATE_KEY, CUT_PRIVATE_KEY, ...FORMS]) add(pattern, view);
   }
   let out = "", at = 0;
   for (const [start, end] of spans.sort((a, b) => a[0] - b[0])) {
