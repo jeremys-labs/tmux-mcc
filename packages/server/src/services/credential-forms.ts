@@ -35,9 +35,12 @@ const FORMS: RegExp[] = ([
   // The short form has no such word, so not on this machine and not for a path that programs use.
   [/:\/\/(?!(?:localhost|127\.[\d.]+):)[^\s/:@]+:\d+\//, /(?!(?:api|v\d+|items|users|shows|videos|repos)\/)[^\s/]+\/[^\s/]+(?=\/\d+(?:\.\w+)?(?:[\s"'?|<>)\]\\,;]|$))/, "gi"],
   [/\/api\/webhooks\/\d+\//, /[\w-]+/, "gi"],
-  // curl -u name:password. Not an address, a date format (date -u +%H:%M) or two numbers (docker -u 1000:1000).
-  [/\s(?:-u\s+|--user[\s=]+)["']?(?!\+|\d+:\d+(?!\S))[^\s:"'=][^\s:"']*:/, /(?!\/\/|[$<])[^\s"']+/, "g"],
-  [`${CURL}-u["']?(?!\\+)[^\\s:"'-][^\\s:"']*:`, `(?!//|[$<])[^\\s"']+`, "g"],
+  // curl -u name:password, also without a name. Not an address, a date format (date -u +%H:%M) or two numbers
+  // (docker -u 1000:1000, or :1000). A name may start with a = only where that can't be the one after --user.
+  [/\s(?:-u\s+["']?|--user[\s=]+(?:["']|(?!=)))(?!\+|\d*:\d+(?!\S))[^\s:"']*:/, /(?!\/\/|[$<])[^\s"']+/, "g"],
+  [`${CURL}-u["']?(?!\\+)(?:[^\\s:"'-][^\\s:"']*)?:`, `(?!//|[$<])[^\\s"']+`, "g"],
+  // A key as the name, with nothing after the colon. It has to look like one, or `curl -u name:` would go as well.
+  [`${CURL}(?:-u\\s*|--user[\\s=]+)["']?`, `(?=[^\\s:"']*\\d)(?=[^\\s:"']*[A-Za-z])[^\\s:"'@$<]{16,}(?=:(?:["'\\s]|$))`, "g"],
   // A cookie. The short option only after curl, because `git checkout -b fix=login` and `go build -buildmode=pie` have it too.
   [`${CURL}-b\\s*`, COOKIE, "g"],
   [`(?<![\\w-])--cookie[\\s=]+`, COOKIE, "g"],
