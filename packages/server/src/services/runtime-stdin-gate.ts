@@ -11,14 +11,21 @@ export interface StdinGate {
   passthrough(data: string): void;
   /** Run an injection sequence with stdin passthrough suppressed. Buffered input flushes after. */
   run<T>(fn: () => Promise<T>): Promise<T>;
+  /** How often a person typed something. Focus changes and terminal replies do not count. */
+  keystrokes(): number;
 }
+
+// Terminals send these by themselves: CSI (focus, cursor position, mouse), OSC and DCS replies.
+const TERMINAL_REPORT = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b[\]P][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
 export function createStdinGate(write: (data: string) => void): StdinGate {
   let active = 0;
   const buffer: string[] = [];
+  let keystrokes = 0;
 
   return {
     passthrough(data) {
+      if (data.replace(TERMINAL_REPORT, '') !== '') keystrokes += 1;
       if (active > 0) {
         buffer.push(data);
         return;
@@ -38,5 +45,6 @@ export function createStdinGate(write: (data: string) => void): StdinGate {
         }
       }
     },
+    keystrokes: () => keystrokes,
   };
 }

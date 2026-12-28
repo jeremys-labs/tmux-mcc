@@ -58,4 +58,16 @@ describe('createStdinGate', () => {
     await expect(run).rejects.toThrow('inject failed');
     expect(writes).toEqual(['q']);
   });
+
+  it('counts what a person types, also during an injection, but not terminal reports', async () => {
+    const gate = createStdinGate(() => {});
+    gate.passthrough('\x1b[I');
+    gate.passthrough('\x1b[O\x1b[12;40R');
+    gate.passthrough('\x1b]11;rgb:0000/0000/0000\x07');
+    expect(gate.keystrokes()).toBe(0);
+
+    gate.passthrough('a');
+    await gate.run(async () => { gate.passthrough('\r'); });
+    expect(gate.keystrokes()).toBe(2);
+  });
 });
