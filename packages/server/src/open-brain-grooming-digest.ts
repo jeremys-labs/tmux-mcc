@@ -99,7 +99,7 @@ async function main(): Promise<void> {
   }
 
   const needsReviewCount =
-    result.summary.itemNeedsReview + result.summary.clusterNeedsReview;
+    result.summary.itemNeedsReview;
   const hasAnyActivity = result.rawCaptureCount > 0;
   const state = readDigestState();
   // Advance the cursor to the highest created_at observed in this batch, not

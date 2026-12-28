@@ -10,7 +10,6 @@
     "discord:history": "tsx src/discord-bridge-history.ts",
     "open-brain:grooming-digest": "tsx src/open-brain-grooming-digest.ts",
     "open-brain:grooming-classify": "tsx src/open-brain-grooming-classify.ts",
-    "open-brain:grooming-cluster": "tsx src/open-brain-grooming-cluster.ts",
     "open-brain:grooming-review": "tsx src/open-brain-grooming-review.ts",
     "open-brain:grooming-decisions": "tsx src/open-brain-grooming-decisions.ts",
     "open-brain:operator-dashboard": "tsx src/open-brain-operator-dashboard.ts",

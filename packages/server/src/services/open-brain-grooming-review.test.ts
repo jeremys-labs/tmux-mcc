@@ -3,9 +3,7 @@ import classifierEval from './fixtures/open-brain-classifier-eval.json' with { t
 import {
   buildPromotedContent,
   classifyRawCapture,
-  classifyRawCaptureCluster,
   fetchRawCapturesByIds,
-  groupRawCaptures,
   isFinalGroomingStatus,
   parseClassifierJson,
   patchRawCaptureMetadataById,
@@ -249,56 +247,24 @@ describe('open brain grooming review', () => {
     expect(classification.scope).toBe('private_agent');
   });
 
-  it('groups related raw captures by owner, project, source type, and topic', () => {
-    const rows = [
-      { ...row, id: '1', metadata: { ...row.metadata, owner_agent: 'eli', project: 'ob1-memory', source_type: 'discord', topic: 'open-brain-runtime' } },
-      { ...row, id: '2', metadata: { ...row.metadata, owner_agent: 'eli', project: 'ob1-memory', source_type: 'discord', topic: 'open brain runtime' } },
-      { ...row, id: '3', metadata: { ...row.metadata, owner_agent: 'isla', project: 'ob1-memory', source_type: 'discord', topic: 'open-brain-runtime' } },
-    ];
-
-    const groups = groupRawCaptures(rows);
-
-    expect(groups).toHaveLength(2);
-    expect(groups.find((group) => group.key === 'eli|ob1-memory|discord|open-brain-runtime')?.rows).toHaveLength(2);
-  });
-
-  it('skips clusters with fewer than three related captures', () => {
-    const classification = classifyRawCaptureCluster({
-      key: 'eli|ob1-memory|manual',
-      rows: [row, { ...row, id: 'thought-2' }],
-    });
-
-    expect(classification.action).toBe('cluster_skip');
-  });
-
-  it('auto-promotes low-risk project agent-mail clusters', () => {
-    const rows = [1, 2, 3].map((index) => ({
+  it('drops a plain-reply phrase only when it is the whole message', () => {
+    const action = (content: string) => classifyRawCapture({
       ...row,
-      id: `thought-${index}`,
-      content: `Raw capture candidate.\nFrontDesk related project update ${index}.`,
-      metadata: { ...row.metadata, owner_agent: 'eli', project: 'frontdesk', source_type: 'agent_mail', confidence: 'medium', source_ref: `mail:${index}` },
-    }));
+      content,
+      metadata: { ...row.metadata, project: 'agent-runtime', source_type: 'discord', confidence: 'medium' },
+    }).action;
 
-    const classification = classifyRawCaptureCluster({ key: 'eli|frontdesk|agent_mail', rows });
-
-    expect(classification.action).toBe('cluster_auto_promote_project');
-    expect(classification.scope).toBe('project');
-    expect(classification.content).toContain('FrontDesk related project update 1');
-  });
-
-  it('escalates clusters that contain policy-sensitive content', () => {
-    const rows = [1, 2, 3].map((index) => ({
-      ...row,
-      id: `thought-${index}`,
-      content: index === 2
-        ? 'Jeremy approved this shared_team source_of_truth memory.'
-        : `Raw capture candidate.\nRoutine related point ${index}.`,
-      metadata: { ...row.metadata, owner_agent: 'eli', project: 'ob1-memory', source_type: 'agent_mail', confidence: 'medium', source_ref: `mail:${index}` },
-    }));
-
-    const classification = classifyRawCaptureCluster({ key: 'eli|ob1-memory|agent_mail', rows });
-
-    expect(classification.action).toBe('cluster_needs_review');
+    for (const content of ['Are you online?', 'hey buddy', 'Hey buddy!', 'still in process.']) {
+      expect(action(content), content).toBe('auto_ignore');
+    }
+    for (const content of [
+      'Hey buddy, stop sending me the Freedom Boat Club reminders for good',
+      'The refund is still in process, Chase said Jan 5',
+      'The refund is still in process',
+      'Are you online? Alison is allergic to shellfish, remember that',
+    ]) {
+      expect(action(content), content).toBe('auto_promote_private');
+    }
   });
 
   it('commits the minimum Sprint 2 classifier eval fixture coverage', () => {

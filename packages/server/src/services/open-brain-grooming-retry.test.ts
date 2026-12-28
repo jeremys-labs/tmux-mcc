@@ -24,11 +24,6 @@ const summary: GroomingActionSummary = {
   itemAutoPromotedPrivate: 0,
   itemAutoPromotedProject: 0,
   itemNeedsReview: 0,
-  clusterIgnored: 0,
-  clusterSkipped: 0,
-  clusterAutoPromotedPrivate: 0,
-  clusterAutoPromotedProject: 0,
-  clusterNeedsReview: 0,
 };
 
 type TestDependencies = NonNullable<Parameters<typeof runScheduledGrooming>[0]['dependencies']>;
@@ -44,7 +39,6 @@ function dependencies(overrides: Partial<TestDependencies> = {}): TestDependenci
       reason: 'durable',
     }),
     applyItem: async () => 'promoted',
-    applyCluster: async () => 'cluster_skipped',
     patchMetadata: async () => undefined,
     ...overrides,
   };
@@ -145,7 +139,6 @@ describe('open brain grooming retry queue', () => {
   it('reports failures and the real retry policy in the digest', () => {
     const digest = buildScheduledGroomingDigest(
       [row],
-      [],
       [],
       {
         sinceIso: '2026-11-03T12:00:00.000Z',

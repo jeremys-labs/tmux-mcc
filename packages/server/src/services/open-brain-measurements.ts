@@ -58,11 +58,9 @@ export function buildOpenBrainGroomingMeasurements(
   const evidenceRef = `open-brain:grooming-digest:${options.generatedAtIso}`;
   const autoPromotedCount =
     result.summary.itemAutoPromotedPrivate +
-    result.summary.itemAutoPromotedProject +
-    result.summary.clusterAutoPromotedPrivate +
-    result.summary.clusterAutoPromotedProject;
-  const ignoredCount = result.summary.itemAutoIgnored + result.summary.clusterIgnored;
-  const needsReviewCount = result.summary.itemNeedsReview + result.summary.clusterNeedsReview;
+    result.summary.itemAutoPromotedProject;
+  const ignoredCount = result.summary.itemAutoIgnored;
+  const needsReviewCount = result.summary.itemNeedsReview;
   const classifierHealthy = result.classifierFailureCount === 0;
   const applyHealthy = result.applyFailureCount === 0;
 
@@ -91,15 +89,10 @@ export function buildOpenBrainGroomingMeasurements(
         auto_promoted_count: autoPromotedCount,
         ignored_count: ignoredCount,
         needs_review_count: needsReviewCount,
-        cluster_skipped_count: result.summary.clusterSkipped,
         item_auto_ignored: result.summary.itemAutoIgnored,
         item_auto_promoted_private: result.summary.itemAutoPromotedPrivate,
         item_auto_promoted_project: result.summary.itemAutoPromotedProject,
         item_needs_review: result.summary.itemNeedsReview,
-        cluster_ignored: result.summary.clusterIgnored,
-        cluster_auto_promoted_private: result.summary.clusterAutoPromotedPrivate,
-        cluster_auto_promoted_project: result.summary.clusterAutoPromotedProject,
-        cluster_needs_review: result.summary.clusterNeedsReview,
       },
       passed: true,
       status: 'pass',
