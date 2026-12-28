@@ -39,7 +39,7 @@ export interface GroomingDigestState {
   pendingReviewCandidates?: unknown[];
   lastDecisionDigestIso?: string;
   /** What each alert was last sent for, so one problem is reported once. */
-  alertsSent?: { failing?: string; lowBudget?: string; retiredModel?: string };
+  alertsSent?: { failing?: string; lowBudget?: string; retiredModel?: string; setAside?: string };
 }
 
 export interface GroomingRetryEntry {

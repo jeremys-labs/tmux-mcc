@@ -79,6 +79,14 @@ export async function mailGroomingAlert(alert: GroomingAlert): Promise<void> {
   });
 }
 
+function setAsideTotal(vectors: string): number {
+  try {
+    return Number((JSON.parse(vectors) as { set_aside_total?: number }).set_aside_total) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** Which model stopped working, when the backup had to answer because the main one is gone. */
 function retiredModel(result: GroomingScheduledResult | null): string | undefined {
   for (const { classification } of result?.itemPlans ?? []) {
@@ -94,9 +102,6 @@ export async function runBudgetedGrooming(
   nowIso: string,
   dependencies: BudgetedGroomingDependencies,
 ): Promise<BudgetedGroomingOutcome> {
-  // First, and even below the floor: finishing a save is what the floor is kept for.
-  const vectors = await dependencies.fillVectors().catch((error) => `failed (${String(error).slice(0, 200)})`);
-
   let budget: KeyBudget | null = null;
   let result: GroomingScheduledResult | null = null;
   let skipped: string | undefined;
@@ -108,6 +113,12 @@ export async function runBudgetedGrooming(
     skipped = `could not read the key balance (${error instanceof Error ? error.message : String(error)})`;
     cycles += 1;
   }
+
+  // Before sorting, so finishing earlier saves comes first. Same floor: it must not use up what search needs.
+  const vectors = budget && budget.remaining >= BUDGET_FLOOR_USD
+    ? await dependencies.fillVectors().catch((error) => `failed (${String(error).slice(0, 200)})`)
+    : 'not tried, to protect the balance';
+
   if (budget && budget.remaining < BUDGET_FLOOR_USD + RUN_RESERVE_USD) {
     skipped = `${budget.remaining.toFixed(3)} dollars left on the key; the last ${BUDGET_FLOOR_USD.toFixed(2)} is kept for saving and searching memory`;
   } else if (budget) {
@@ -140,6 +151,13 @@ export async function runBudgetedGrooming(
     await alertOnce('lowBudget', nowIso.slice(0, 7), {
       subject: 'Memory key: less than 20 percent of the monthly limit is left',
       body: `${budget.remaining.toFixed(3)} of ${budget.limit} dollars is left on the OpenRouter key until the first of the month. At zero, saving and searching memory stop for every agent.${skipped ? '\n\nSorting is already switched off to protect what is left.' : ''}`,
+    });
+  }
+  const setAside = setAsideTotal(vectors);
+  if (setAside > Number(alertsSent.setAside ?? 0)) {
+    await alertOnce('setAside', String(setAside), {
+      subject: 'Memory: messages set aside without a search vector',
+      body: `${setAside} saved messages can't get a search vector, so meaning-based search won't find them. Word search does. They are marked embedding_refused, with the reason.`,
     });
   }
   const retired = retiredModel(result);

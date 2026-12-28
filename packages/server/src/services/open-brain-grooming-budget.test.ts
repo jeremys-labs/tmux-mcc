@@ -77,10 +77,15 @@ describe('budgeted grooming', () => {
     expect(enough.model).toHaveBeenCalledTimes(1);
   });
 
-  it('fills in missing search vectors even when sorting is skipped, and sorts even when that fails', async () => {
-    const low = setup([row('a', 'discord', '10')], 0.01, keep);
-    expect((await low.run(since)).vectors).toBe('{"filled":2}');
-    expect(low.fillVectors).toHaveBeenCalledTimes(1);
+  it('fills in missing vectors down to the floor and not below it, and sorts even when that fails', async () => {
+    const low = setup([row('a', 'discord', '10')], 0.05, keep);
+    expect(await low.run(since)).toMatchObject({ vectors: '{"filled":2}', result: null });
+    const below = setup([], 0.049, keep);
+    await below.run(since);
+    expect(below.fillVectors).not.toHaveBeenCalled();
+    const unknown = setup([], new Error('500'), keep);
+    await unknown.run(since);
+    expect(unknown.fillVectors).not.toHaveBeenCalled();
 
     const broken = setup([row('a', 'discord', '10')], 4, keep);
     broken.fillVectors.mockRejectedValueOnce(new Error('tool missing'));
@@ -131,6 +136,20 @@ describe('budgeted grooming', () => {
     expect(s.model).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({ classifierFailureCycles: 3, failed: true });
     expect(s.alerts[0]!.body).toContain('500');
+  });
+
+  it('reports rows set aside without a vector, again only when there are more', async () => {
+    const s = setup([], 4, keep);
+    s.fillVectors.mockResolvedValue('{"set_aside_total":2}');
+    const outcome = await s.run(since);
+    expect(s.alerts.map((alert) => alert.body.slice(0, 16))).toEqual(['2 saved messages']);
+    await s.run({ ...since, alertsSent: outcome.alertsSent });
+    s.fillVectors.mockResolvedValue('{"set_aside_total":1}');
+    await s.run({ ...since, alertsSent: outcome.alertsSent });
+    expect(s.alerts).toHaveLength(1);
+    s.fillVectors.mockResolvedValue('{"set_aside_total":3}');
+    await s.run({ ...since, alertsSent: outcome.alertsSent });
+    expect(s.alerts).toHaveLength(2);
   });
 
   it('warns once a month below 20 percent of the limit', async () => {
