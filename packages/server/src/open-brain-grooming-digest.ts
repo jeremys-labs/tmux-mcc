@@ -112,6 +112,7 @@ async function main(): Promise<void> {
     writeDigestState({
       ...readDigestState(),
       classifierFailureCycles: outcome.classifierFailureCycles,
+      vectorFailureCycles: outcome.vectorFailureCycles,
       alertsSent: outcome.alertsSent,
     });
     process.stdout.write(`Sorting skipped: ${outcome.skipped}. Waiting messages stay where they are.\n`);
@@ -128,6 +129,7 @@ async function main(): Promise<void> {
     ...state,
     lastRunIso,
     classifierFailureCycles: outcome.classifierFailureCycles,
+    vectorFailureCycles: outcome.vectorFailureCycles,
     alertsSent: outcome.alertsSent,
     retryQueue: result.retryQueue,
     pendingReviewCandidates: mergeReviewCandidates(

@@ -22,10 +22,11 @@ const row = (id: string, source: string, hour: string): GroomingRawCaptureRow =>
 afterEach(() => { delete process.env.OPEN_BRAIN_GROOMING_CLASSIFIER_ENABLED; });
 
 /** Real sorting over fake rows; `classify` stands in for the paid model. */
-function setup(rows: GroomingRawCaptureRow[], remaining: number | Error, classify: () => Promise<any>, limit = 10) {
+function setup(rows: GroomingRawCaptureRow[], remaining: number | Error, classify: () => Promise<any>, limit = 10, keyLimit = 5) {
   process.env.OPEN_BRAIN_GROOMING_CLASSIFIER_ENABLED = '1';
   const alerts: GroomingAlert[] = [];
   const sorted: string[] = [];
+  const broken = { sorting: false };
   const model = vi.fn(classify);
   const fillVectors = vi.fn(async () => '{"filled":2}');
   const run = (state: GroomingDigestState, sendAlert = async (alert: GroomingAlert) => { alerts.push(alert); }) =>
@@ -33,13 +34,13 @@ function setup(rows: GroomingRawCaptureRow[], remaining: number | Error, classif
       fillVectors,
       readBudget: async () => {
         if (remaining instanceof Error) throw remaining;
-        return { remaining, limit: 5 };
+        return { remaining, limit: keyLimit };
       },
       groom: () => runScheduledGrooming({
         actorAgent: 'eli', generatedAtIso: NOW, limit,
         dependencies: {
           readState: () => state,
-          fetchWaiting: async (since) => rows.filter((item) => item.created_at >= since),
+          fetchWaiting: async (since) => broken.sorting ? Promise.reject(new Error('memory service is down')) : rows.filter((item) => item.created_at >= since),
           fetchByIds: async () => [],
           classifyWithOpenBrain: model,
           applyItem: async (item) => { sorted.push(item.id); return 'promoted'; },
@@ -48,7 +49,7 @@ function setup(rows: GroomingRawCaptureRow[], remaining: number | Error, classif
       }),
       sendAlert,
     });
-  return { alerts, sorted, model, fillVectors, run };
+  return { alerts, sorted, model, fillVectors, broken, run };
 }
 const keep = async () => ({ action: 'auto_promote_project', scope: 'project', reason: 'durable' });
 const down = async () => { throw new Error('OpenRouter classifier failed: 402'); };
@@ -130,6 +131,40 @@ describe('budgeted grooming', () => {
     expect(good.alertsSent).toEqual({});
   });
 
+  it('counts a sorting step that throws as a bad run and keeps the place marker', async () => {
+    const s = setup([row('a', 'discord', '10')], 4, keep);
+    s.broken.sorting = true;
+    const outcome = await s.run({ ...since, classifierFailureCycles: 2 });
+    expect(outcome).toMatchObject({ result: null, classifierFailureCycles: 3, failed: true });
+    expect(s.alerts[0]!.body).toContain('memory service is down');
+  });
+
+  it('does not report old failures again when a run is skipped to save money', async () => {
+    const s = setup([], 0.06, keep);
+    const outcome = await s.run({ ...since, classifierFailureCycles: 15, alertsSent: { lowBudget: '2026-12:5' } });
+    expect(outcome).toMatchObject({ failed: false, classifierFailureCycles: 15 });
+    expect(s.alerts).toHaveLength(0);
+  });
+
+  it('mails once when filling in vectors fails three runs in a row, and starts over after a good one', async () => {
+    const s = setup([], 4, keep);
+    s.fillVectors.mockResolvedValue('{"stopped":"503"}');
+    expect((await s.run({ ...since, vectorFailureCycles: 1 })).failed).toBe(false);
+    const third = await s.run({ ...since, vectorFailureCycles: 2 });
+    expect(third).toMatchObject({ failed: true, vectorFailureCycles: 3 });
+    s.fillVectors.mockRejectedValue(new Error('tool missing'));
+    const fourth = await s.run({ ...since, vectorFailureCycles: 3, alertsSent: third.alertsSent });
+    expect(fourth).toMatchObject({ failed: true, vectorFailureCycles: 4 });
+    expect(s.alerts).toHaveLength(1);
+    s.fillVectors.mockResolvedValue('{"stopped":null}');
+    const good = await s.run({ ...since, vectorFailureCycles: 4, alertsSent: third.alertsSent });
+    expect(good).toMatchObject({ failed: false, vectorFailureCycles: 0 });
+    expect(good.alertsSent).toEqual({});
+
+    const skipped = setup([], 0.01, keep);
+    expect(await skipped.run({ ...since, vectorFailureCycles: 3 })).toMatchObject({ failed: false, vectorFailureCycles: 3 });
+  });
+
   it('counts an unreadable balance as a bad run and does not sort', async () => {
     const s = setup([row('a', 'discord', '10')], new Error('OpenRouter key check failed: 500'), keep);
     const outcome = await s.run({ ...since, classifierFailureCycles: 2 });
@@ -158,8 +193,11 @@ describe('budgeted grooming', () => {
     expect(s.alerts.map((alert) => alert.subject)).toEqual(['Memory key: less than 20 percent of the monthly limit is left']);
     await s.run({ ...since, alertsSent: outcome.alertsSent });
     expect(s.alerts).toHaveLength(1);
-    await s.run({ ...since, alertsSent: { lowBudget: '2026-11' } });
+    await s.run({ ...since, alertsSent: { lowBudget: '2026-11:5' } });
     expect(s.alerts).toHaveLength(2);
+    const raised = setup([], 1.9, keep, 10, 10);
+    await raised.run({ ...since, alertsSent: outcome.alertsSent });
+    expect(raised.alerts).toHaveLength(1);
     const fine = setup([], 1, keep);
     await fine.run(since);
     expect(fine.alerts).toHaveLength(0);

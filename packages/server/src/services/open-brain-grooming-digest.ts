@@ -35,11 +35,13 @@ export interface GroomingDigestOptions {
 export interface GroomingDigestState {
   lastRunIso?: string;
   classifierFailureCycles?: number;
+  /** Hourly runs in a row in which adding missing search vectors failed. */
+  vectorFailureCycles?: number;
   retryQueue?: GroomingRetryEntry[];
   pendingReviewCandidates?: unknown[];
   lastDecisionDigestIso?: string;
   /** What each alert was last sent for, so one problem is reported once. */
-  alertsSent?: { failing?: string; lowBudget?: string; retiredModel?: string; setAside?: string };
+  alertsSent?: { failing?: string; lowBudget?: string; retiredModel?: string; setAside?: string; vectors?: string };
 }
 
 export interface GroomingRetryEntry {
