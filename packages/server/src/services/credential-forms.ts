@@ -36,7 +36,7 @@ const FORMS: RegExp[] = ([
   [/:\/\/(?!(?:localhost|127\.[\d.]+):)[^\s/:@]+:\d+\//, /(?!(?:api|v\d+|items|users|shows|videos|repos)\/)[^\s/]+\/[^\s/]+(?=\/\d+(?:\.\w+)?(?:[\s"'?|<>)\]\\,;]|$))/, "gi"],
   [/\/api\/webhooks\/\d+\//, /[\w-]+/, "gi"],
   // curl -u name:password. Not an address, a date format (date -u +%H:%M) or two numbers (docker -u 1000:1000).
-  [/\s(?:-u\s+|--user[\s=]+)["']?(?!\+|\d+:\d+(?!\S))[^\s:"']+:/, /(?!\/\/|[$<])[^\s"']+/, "g"],
+  [/\s(?:-u\s+|--user[\s=]+)["']?(?!\+|\d+:\d+(?!\S))[^\s:"'=][^\s:"']*:/, /(?!\/\/|[$<])[^\s"']+/, "g"],
   [`${CURL}-u["']?(?!\\+)[^\\s:"'-][^\\s:"']*:`, `(?!//|[$<])[^\\s"']+`, "g"],
   // A cookie. The short option only after curl, because `git checkout -b fix=login` and `go build -buildmode=pie` have it too.
   [`${CURL}-b\\s*`, COOKIE, "g"],
@@ -67,7 +67,9 @@ const FORMS: RegExp[] = ([
   const source = (part: RegExp | string) => typeof part === "string" ? part : part.source;
   // Looks back, and doesn't take what stands in front along: in `ssh-keygen -p -N new -P old` both need the same start.
   // Not in the middle of spaces, or each of a long row would look back over all the others.
-  return new RegExp(`(?!\\s)(?<=${source(before)})${source(value)}`, flags);
+  // The same goes for a row of = where one may stand in front, such as a line of =====.
+  const start = source(before).includes("[\\s=]+") ? "(?!\\s|(?<=[\\s=])=)" : "(?!\\s)";
+  return new RegExp(`${start}(?<=${source(before)})${source(value)}`, flags);
 });
 
 /** A private key, PEM or PGP. */
