@@ -13,19 +13,26 @@ export interface StdinGate {
   run<T>(fn: () => Promise<T>): Promise<T>;
   /** How often a person typed something. Focus changes and terminal replies do not count. */
   keystrokes(): number;
+  /** Time since the last of them; Infinity if there was none. */
+  msSinceKeystroke(): number;
 }
 
-// Terminals send these by themselves: CSI (focus, cursor position, mouse), OSC and DCS replies.
-const TERMINAL_REPORT = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b[\]P][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+// Only what a terminal sends by itself: focus, cursor position, device and mode answers, mouse, and
+// OSC/DCS answers. Arrow keys and Delete are also escape codes, but a person pressed them.
+const TERMINAL_REPORT = /\x1b\[(?:[IO]|\d+;\d+R|[?>][\d;]*c|\?[\d;]+\$y|<[\d;]+[Mm])|\x1b[\]P][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 
-export function createStdinGate(write: (data: string) => void): StdinGate {
+export function createStdinGate(write: (data: string) => void, now: () => number = Date.now): StdinGate {
   let active = 0;
   const buffer: string[] = [];
   let keystrokes = 0;
+  let lastKeystrokeMs = -Infinity;
 
   return {
     passthrough(data) {
-      if (data.replace(TERMINAL_REPORT, '') !== '') keystrokes += 1;
+      if (data.replace(TERMINAL_REPORT, '') !== '') {
+        keystrokes += 1;
+        lastKeystrokeMs = now();
+      }
       if (active > 0) {
         buffer.push(data);
         return;
@@ -46,5 +53,6 @@ export function createStdinGate(write: (data: string) => void): StdinGate {
       }
     },
     keystrokes: () => keystrokes,
+    msSinceKeystroke: () => now() - lastKeystrokeMs,
   };
 }

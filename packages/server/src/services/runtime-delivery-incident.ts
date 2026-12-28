@@ -1,12 +1,15 @@
 import { ClaudeNotDeliveredError } from './runtime-claude-delivery.js';
 
 /**
- * Reports a message that does not get through, once per incident.
+ * Reports messages that do not get through, once per incident.
  *
- * The clock runs only while the agent is not working. Waiting behind a long turn is normal and
- * would page for every healthy agent; the age limit covers a screen that wrongly reads as
- * working forever. One stuck window holds up everything behind it, so an incident belongs to
- * the agent: it opens with the first report and closes with the next message that gets through.
+ * Two clocks. The window's runs across messages: with a long backlog each one fails in turn, and
+ * waiting for the first to come round again would take hours. A message's own clock catches the
+ * one that keeps failing while others get through.
+ *
+ * Both run only while the agent is not working. Waiting behind a long turn is normal and would
+ * page for every healthy agent; the age limit covers a screen that wrongly reads as working
+ * forever. The next message that gets through ends the incident.
  */
 export interface DeliveryIncidentOptions {
   report: (key: string, reason: string, minutes: number) => void;
@@ -20,31 +23,45 @@ export interface DeliveryIncident {
   delivered(key: string): void;
 }
 
+interface Clock {
+  firstMs: number;
+  /** Since when it fails although the agent is not working. */
+  stuckSinceMs: number | null;
+}
+
 export function createDeliveryIncident(options: DeliveryIncidentOptions): DeliveryIncident {
   const now = options.now ?? Date.now;
   const alertAfterMs = options.alertAfterMs ?? 10 * 60_000;
   const maxAgeMs = options.maxAgeMs ?? 3 * 60 * 60_000;
-  const failing = new Map<string, { firstMs: number; stuckSinceMs: number | null; reported: boolean }>();
+  const clocks = new Map<string, Clock>();
+  const reported = new Set<string>();
+  let window: Clock | null = null;
   let open = false;
 
   return {
     failed(key, error) {
       const t = now();
-      const entry = failing.get(key) ?? { firstMs: t, stuckSinceMs: null, reported: false };
-      failing.set(key, entry);
       const busy = error instanceof ClaudeNotDeliveredError && error.busy;
-      if (busy) entry.stuckSinceMs = null;
-      else entry.stuckSinceMs ??= t;
-      const stuck = entry.stuckSinceMs !== null && t - entry.stuckSinceMs >= alertAfterMs;
-      if (open || entry.reported || !(stuck || t - entry.firstMs >= maxAgeMs)) return;
-      const since = stuck ? entry.stuckSinceMs! : entry.firstMs;
-      const reason = error instanceof ClaudeNotDeliveredError ? error.reason : String(error);
-      options.report(key, reason, Math.round((t - since) / 60_000));
-      entry.reported = true;
+      const own = clocks.get(key) ?? { firstMs: t, stuckSinceMs: null };
+      clocks.set(key, own);
+      window ??= { firstMs: t, stuckSinceMs: null };
+      let overdueSinceMs = Infinity;
+      for (const clock of [own, window]) {
+        if (busy) clock.stuckSinceMs = null;
+        else clock.stuckSinceMs ??= t;
+        if (clock.stuckSinceMs !== null && t - clock.stuckSinceMs >= alertAfterMs) overdueSinceMs = Math.min(overdueSinceMs, clock.stuckSinceMs);
+        if (t - clock.firstMs >= maxAgeMs) overdueSinceMs = Math.min(overdueSinceMs, clock.firstMs);
+      }
+      if (open || reported.has(key) || overdueSinceMs === Infinity) return;
       open = true;
+      reported.add(key);
+      const reason = error instanceof ClaudeNotDeliveredError ? error.reason : String(error);
+      options.report(key, reason, Math.round((t - overdueSinceMs) / 60_000));
     },
     delivered(key) {
-      failing.delete(key);
+      clocks.delete(key);
+      reported.delete(key);
+      window = null;
       open = false;
     },
   };

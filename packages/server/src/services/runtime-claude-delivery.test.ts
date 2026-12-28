@@ -106,6 +106,11 @@ describe('Claude human-origin delivery policy', () => {
     expect(wrapper).toContain('matches: matchesMarker(`| id=${message.id} |`)');
     expect(wrapper).toContain('matches: matchesMarker(`message_id="${entry.id}" user=`)');
     expect(wrapper).toContain('matches: matchesMarker(`message_id="${entry.id}"`)');
+    // Mail recovered after a restart had its turn already and is brought back on purpose.
+    expect(wrapper).toContain("...(message.status === 'new' ? { sentAt: message.createdAt } : {})");
+    expect(wrapper).toContain('...(entry.replayed_from ? {} : { sentAt: entry.timestamp })');
+    expect(wrapper).toContain('sentAt: event.receivedAt');
+    expect(wrapper).toContain('sentAt: entry.ts');
     expect(wrapper).toContain('matches: matchesEnding(prompt)');
     expect(wrapper).toContain('matches: matchesEvent(eventId)');
     // Typing outside the delivery path would bring back a message acked without a turn.
@@ -199,6 +204,7 @@ class FakeClaude {
   typed: string[] = [];
   enters = 0;
   keys = 0;
+  keyAt = 0;
 
   screen = (): string => {
     const rule = '─'.repeat(40);
@@ -206,7 +212,8 @@ class FakeClaude {
     return `✻ Brewed for 9s · done\n${rule}\n❯\u00a0${this.box}\n${rule}\n  bypass permissions on${this.working ? ' · esc to interrupt' : ''}`;
   };
 
-  person(text: string): void { this.box += text; this.keys += 1; }
+  person(text: string): void { this.box += text; this.press(); }
+  press(): void { this.keys += 1; this.keyAt = Date.now(); }
 
   enter = (): void => {
     this.enters += 1;
@@ -227,7 +234,7 @@ class FakeClaude {
   delivery(overrides: Partial<Parameters<typeof createClaudeDelivery>[0]> = {}) {
     return createClaudeDelivery({
       projectDir: this.dir, readScreen: this.screen, typePrompt: this.type, pressEnter: this.enter,
-      exclusive: (run) => run(), keystrokes: () => this.keys,
+      exclusive: (run) => run(), keystrokes: () => this.keys, msSinceKeystroke: () => Date.now() - this.keyAt,
       idleTimeoutMs: 60, receiptTimeoutMs: 40, stableMs: 10, enterEveryMs: 10, pollMs: 1, ...overrides,
     });
   }
@@ -303,6 +310,25 @@ describe('delivering a prompt to Claude', () => {
     expect(claude).toMatchObject({ typed: [], enters: 0, box: 'half a sentence' });
   });
 
+  it.each([false, true])('types nothing while someone is typing, even if the box still looks empty (person waiting: %s)', async (bypassIdleGate) => {
+    const claude = new FakeClaude();
+    claude.press(); // pressed, not on the screen yet
+    const typing = setInterval(() => claude.press(), 5);
+    const delivery = claude.delivery({ stableMs: 25 });
+    await expect(delivery.deliver({ ...mail(), bypassIdleGate })).rejects.toThrow('someone is typing');
+    expect(claude).toMatchObject({ typed: [], enters: 0 });
+    clearInterval(typing);
+    await delivery.deliver({ ...mail(), bypassIdleGate });
+    expect(claude.typed).toHaveLength(1);
+  });
+
+  it('does not type when a key is pressed at the last moment', async () => {
+    const claude = new FakeClaude();
+    const delivery = claude.delivery({ exclusive: (run) => { claude.press(); return run(); } });
+    await expect(delivery.deliver(mail())).rejects.toThrow('someone is typing');
+    expect(claude).toMatchObject({ typed: [], enters: 0 });
+  });
+
   it('types a lost text again', async () => {
     const claude = new FakeClaude();
     claude.swallow = 1;
@@ -372,6 +398,27 @@ describe('delivering a prompt to Claude', () => {
     record(claude.dir, userTurn(mail().prompt));
     claude.working = true;
     await delivery.deliver(mail());
+    expect(claude.typed).toHaveLength(1);
+  });
+
+  it('does not type a message whose turn came before a restart of the wrapper', async () => {
+    const claude = new FakeClaude();
+    record(claude.dir, userTurn(mail().prompt));
+    await claude.delivery().deliver({ ...mail(), sentAt: new Date(Date.now() - 60_000).toISOString() });
+    expect(claude.typed).toHaveLength(0);
+  });
+
+  it('types a message that only waited in the queue of a session that ended', async () => {
+    const claude = new FakeClaude();
+    record(claude.dir, enqueued(mail().prompt));
+    await claude.delivery().deliver({ ...mail(), sentAt: new Date(Date.now() - 60_000).toISOString() });
+    expect(claude.typed).toHaveLength(1);
+  });
+
+  it('types a message again that is resent on purpose although it had a turn', async () => {
+    const claude = new FakeClaude();
+    record(claude.dir, userTurn(mail().prompt));
+    await claude.delivery().deliver(mail());
     expect(claude.typed).toHaveLength(1);
   });
 

@@ -183,6 +183,7 @@ const delivery = createClaudeDelivery({
   pressEnter: () => term.write('\r'),
   exclusive: (run) => stdinGate.run(run),
   keystrokes: stdinGate.keystrokes,
+  msSinceKeystroke: stdinGate.msSinceKeystroke,
   log: logRuntime,
   idleTimeoutMs: Number(process.env.CLAUDE_WRAPPER_IDLE_TIMEOUT_MS ?? '90000'),
   receiptTimeoutMs: Number(process.env.CLAUDE_WRAPPER_RECEIPT_TIMEOUT_MS ?? '20000'),
@@ -260,6 +261,7 @@ const pollers = startRuntimeInboxPollers({
         key: `bluebubbles ${entry.id}`,
         prompt,
         matches: matchesMarker(`message_id="${entry.id}"`),
+        sentAt: entry.ts,
         bypassIdleGate: claudeIdleGatePolicy({ source: 'bluebubbles' }),
         onBeforeType: () => logRuntime(formatInjectionLog('bluebubbles', entry.id, prompt)),
       });
@@ -276,6 +278,7 @@ const pollers = startRuntimeInboxPollers({
         key: `discord ${entry.id}`,
         prompt,
         matches: matchesMarker(`message_id="${entry.id}" user=`),
+        ...(entry.replayed_from ? {} : { sentAt: entry.timestamp }),
         bypassIdleGate: claudeIdleGatePolicy({ source: 'discord' }),
         onBeforeType: async () => {
           const switchResult = detectModelSwitch(entry.content);
@@ -305,6 +308,8 @@ const pollers = startRuntimeInboxPollers({
         key: `mail ${message.id}`,
         prompt,
         matches: matchesMarker(`| id=${message.id} |`),
+        // Mail recovered after a restart had its turn already; it is brought back on purpose.
+        ...(message.status === 'new' ? { sentAt: message.createdAt } : {}),
         bypassIdleGate: claudeIdleGatePolicy({ source: 'agent-mail' }),
         onBeforeType: () => logRuntime(formatInjectionLog('mail', message.id, prompt)),
       });
@@ -333,6 +338,7 @@ const pollers = startRuntimeInboxPollers({
         key: `event-inbox ${eventId}`,
         prompt,
         matches: matchesEvent(eventId),
+        sentAt: event.receivedAt,
         bypassIdleGate,
         onBeforeType: () => logRuntime(formatInjectionLog('event-inbox', event.id, prompt)),
       });

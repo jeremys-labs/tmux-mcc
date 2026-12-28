@@ -153,31 +153,47 @@ export function matchesEvent(eventId: string): PromptMatcher {
  */
 export type TranscriptState = 'received' | 'queued' | 'absent';
 
+function parseRecord(line: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function hasTurn(line: string, matches: PromptMatcher): boolean {
+  const record = parseRecord(line);
+  return record !== null && receivedTexts(record).some(matches);
+}
+
 export interface TranscriptWatch {
   poll(): TranscriptState;
 }
 
-/** Follows the session logs from now on. Each poll reads only what was added since the last. */
-export function watchTranscripts(projectDir: string, matches: PromptMatcher): TranscriptWatch {
+/**
+ * Follows the session logs from now on. Each poll reads only what was added since the last.
+ * With `sentAt` a turn already logged since then counts too: before a restart of the wrapper the
+ * message may have got its turn without being acked, and doing its work twice is worse than late.
+ */
+export function watchTranscripts(projectDir: string, matches: PromptMatcher, sentAt?: string): TranscriptWatch {
   const offsets = new Map<string, number>();
   let state: TranscriptState = 'absent';
   for (const file of transcriptFiles(projectDir)) {
     try {
-      offsets.set(file, fs.statSync(file).size);
+      const { size, mtimeMs } = fs.statSync(file);
+      offsets.set(file, size);
+      if (sentAt !== undefined && mtimeMs >= Date.parse(sentAt)) {
+        for (const line of fs.readFileSync(file, 'utf8').split('\n')) if (hasTurn(line, matches)) state = 'received';
+      }
     } catch {
       // Gone between listing and stat. If it comes back it is read from its start.
     }
   }
 
   const take = (line: string): void => {
-    let record: Record<string, unknown>;
-    try {
-      record = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-    if (receivedTexts(record).some(matches)) state = 'received';
-    else if (record.type === 'queue-operation' && record.operation === 'enqueue'
+    const record = parseRecord(line);
+    if (hasTurn(line, matches)) state = 'received';
+    else if (record?.type === 'queue-operation' && record.operation === 'enqueue'
       && typeof record.content === 'string' && matches(record.content)) state = 'queued';
   };
 
@@ -236,6 +252,7 @@ export interface ClaudeDeliveryOptions {
   exclusive: <T>(run: () => Promise<T>) => Promise<T>;
   /** Counts what a person typed into the window; a change means the box may not be ours. */
   keystrokes: () => number;
+  msSinceKeystroke: () => number;
   log?: (line: string) => void;
   idleTimeoutMs?: number;
   receiptTimeoutMs?: number;
@@ -250,6 +267,8 @@ export interface ClaudeDeliveryRequest {
   key: string;
   prompt: string;
   matches: PromptMatcher;
+  /** When it was sent. Leave out for a message that is brought back on purpose. */
+  sentAt?: string;
   /** A person is waiting: type it even while Claude works, and let Claude queue it. */
   bypassIdleGate?: boolean;
   onBeforeType?: () => void | Promise<void>;
@@ -276,7 +295,7 @@ interface Attempt {
  * into a working agent and vanished, also acked.
  */
 export function createClaudeDelivery(options: ClaudeDeliveryOptions): ClaudeDelivery {
-  const { projectDir, readScreen, exclusive, keystrokes } = options;
+  const { projectDir, readScreen, exclusive, keystrokes, msSinceKeystroke } = options;
   const log = options.log ?? (() => {});
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const receiptTimeoutMs = options.receiptTimeoutMs ?? DEFAULT_RECEIPT_TIMEOUT_MS;
@@ -291,11 +310,14 @@ export function createClaudeDelivery(options: ClaudeDeliveryOptions): ClaudeDeli
   const holdsOurs = (screen: ClaudeScreen | null, attempt: Attempt): boolean =>
     screen !== null && attempt.typings > 0 && keystrokes() === attempt.keystrokes
     && claudeBoxState(screen, attempt.typed) === 'ours';
+  // A key just pressed may not be on the screen yet, and typing starts by clearing the line.
+  const someoneTypes = (): boolean => msSinceKeystroke() < stableMs;
   const canType = (screen: ClaudeScreen | null, bypass: boolean): boolean =>
-    screen === null || (claudeBoxState(screen) === 'empty' && (bypass || !screen.working));
+    !someoneTypes() && (screen === null || (claudeBoxState(screen) === 'empty' && (bypass || !screen.working)));
 
   const describe = (screen: ClaudeScreen | null, typed: string, state: TranscriptState): string => {
     if (state === 'queued') return 'Claude has it waiting in its queue';
+    if (typed === '' && someoneTypes()) return 'someone is typing';
     if (screen === null) return 'no turn in the session log';
     if (screen.working) return 'Claude is working';
     const box = claudeBoxState(screen, typed);
@@ -359,7 +381,7 @@ export function createClaudeDelivery(options: ClaudeDeliveryOptions): ClaudeDeli
   return {
     async deliver(request) {
       const attempt = attempts.get(request.key)
-        ?? { watch: watchTranscripts(projectDir, request.matches), typings: 0, typed: '', keystrokes: 0 };
+        ?? { watch: watchTranscripts(projectDir, request.matches, request.sentAt), typings: 0, typed: '', keystrokes: 0 };
       attempts.set(request.key, attempt);
 
       const next = await waitForTurn(request, attempt);

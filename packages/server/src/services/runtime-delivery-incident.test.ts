@@ -54,4 +54,19 @@ describe('reporting a message that does not get through', () => {
     at(180); incident.failed('mail a', busy('mail a'));
     expect(report).toHaveBeenCalledWith('mail a', 'Claude is working', 180);
   });
+
+  it('reports in time when a long backlog fails one message after the other', () => {
+    const { report, incident, at } = setup();
+    for (let i = 0; i < 100; i += 1) { at(i * 1.5); incident.failed(`mail ${i}`, stuck(`mail ${i}`)); }
+    expect(report).toHaveBeenCalledOnce();
+    expect(report.mock.calls[0][2]).toBeLessThanOrEqual(12);
+  });
+
+  it('reports a message that keeps failing even when others get through in between', () => {
+    const { report, incident, at } = setup();
+    for (let m = 0; m <= 8; m += 2) { at(m); incident.failed('mail a', stuck('mail a')); incident.delivered(`mail ${m}`); }
+    expect(report).not.toHaveBeenCalled();
+    at(10); incident.failed('mail a', stuck('mail a'));
+    expect(report).toHaveBeenCalledWith('mail a', 'our text is in the input box', 10);
+  });
 });
