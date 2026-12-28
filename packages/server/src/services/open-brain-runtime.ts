@@ -2,7 +2,7 @@ import fs from 'fs';
 import crypto from 'node:crypto';
 import path from 'path';
 import type { AgentMailMessage } from '@agent-comms/mailbox';
-import { callAgentMemoryServiceTool } from '@agent-system/agent-memory';
+import { callAgentMemoryServiceTool, withSaveRetry } from '@agent-system/agent-memory';
 import type { CodexBridgeInboxEntry } from '../types/codex-bridge.js';
 import { redactPayload } from './open-brain-hook-helpers.js';
 
@@ -183,6 +183,15 @@ export async function callOpenBrainTool(
   name: string,
   args: Record<string, unknown>,
   options: OpenBrainToolCallOptions = {},
+): Promise<ToolCallResult> {
+  return withSaveRetry(name, () => callOnce(config, name, args, options));
+}
+
+async function callOnce(
+  config: OpenBrainRuntimeConfig,
+  name: string,
+  args: Record<string, unknown>,
+  options: OpenBrainToolCallOptions,
 ): Promise<ToolCallResult> {
   if (
     config.serviceUrl

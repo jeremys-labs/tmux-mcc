@@ -13,6 +13,7 @@ export const BUDGET_FLOOR_USD = 0.05;
 export const RUN_RESERVE_USD = 0.02;
 const LOW_BUDGET_SHARE = 0.2;
 const BAD_RUNS_BEFORE_ALERT = 3;
+const VECTORS_NOT_TRIED = 'not tried, to protect the balance';
 
 export interface KeyBudget {
   remaining: number;
@@ -29,11 +30,12 @@ export interface BudgetedGroomingOutcome {
   /** null when the run was skipped. */
   result: GroomingScheduledResult | null;
   classifierFailureCycles: number;
+  vectorFailureCycles: number;
   alertsSent: NonNullable<GroomingDigestState['alertsSent']>;
   skipped?: string;
   /** What the vector fill-in did, for the job's output. */
   vectors: string;
-  /** True from the third bad run in a row, or when an alert could not be delivered. */
+  /** True from the third bad run in a row, or when an alert could not be delivered. A skip to save money is not bad. */
   failed: boolean;
 }
 
@@ -79,6 +81,16 @@ export async function mailGroomingAlert(alert: GroomingAlert): Promise<void> {
   });
 }
 
+/** null when the fill-in wasn't tried. */
+function vectorFillFailed(vectors: string): boolean | null {
+  if (vectors === VECTORS_NOT_TRIED) return null;
+  try {
+    return Boolean((JSON.parse(vectors) as { stopped?: string | null }).stopped);
+  } catch {
+    return true;
+  }
+}
+
 function setAsideTotal(vectors: string): number {
   try {
     return Number((JSON.parse(vectors) as { set_aside_total?: number }).set_aside_total) || 0;
@@ -106,29 +118,42 @@ export async function runBudgetedGrooming(
   let result: GroomingScheduledResult | null = null;
   let skipped: string | undefined;
   let cycles = state.classifierFailureCycles ?? 0;
+  let badRun = false;
 
   try {
     budget = await dependencies.readBudget();
   } catch (error) {
     skipped = `could not read the key balance (${error instanceof Error ? error.message : String(error)})`;
-    cycles += 1;
+    badRun = true;
   }
 
   // Before sorting, so finishing earlier saves comes first. Same floor: it must not use up what search needs.
   const vectors = budget && budget.remaining >= BUDGET_FLOOR_USD
     ? await dependencies.fillVectors().catch((error) => `failed (${String(error).slice(0, 200)})`)
-    : 'not tried, to protect the balance';
+    : VECTORS_NOT_TRIED;
 
   if (budget && budget.remaining < BUDGET_FLOOR_USD + RUN_RESERVE_USD) {
     skipped = `${budget.remaining.toFixed(3)} dollars left on the key; the last ${BUDGET_FLOOR_USD.toFixed(2)} is kept for saving and searching memory`;
   } else if (budget) {
-    result = await dependencies.groom();
-    cycles = result.classifierFailureCycles;
+    try {
+      result = await dependencies.groom();
+      badRun = result.classifierFailureCount > 0;
+      if (!badRun) cycles = 0;
+    } catch (error) {
+      skipped = `sorting stopped with an error (${String(error).slice(0, 300)})`;
+      badRun = true;
+    }
   }
+  if (badRun) cycles += 1;
+  const vectorsFailed = vectorFillFailed(vectors);
+  const vectorCycles = vectorsFailed === null ? state.vectorFailureCycles ?? 0 : vectorsFailed ? (state.vectorFailureCycles ?? 0) + 1 : 0;
 
   const alertsSent = { ...state.alertsSent };
   if (cycles === 0) delete alertsSent.failing;
-  let failed = cycles >= BAD_RUNS_BEFORE_ALERT;
+  if (vectorCycles === 0) delete alertsSent.vectors;
+  const sortingFailing = badRun && cycles >= BAD_RUNS_BEFORE_ALERT;
+  const vectorsFailing = vectorsFailed === true && vectorCycles >= BAD_RUNS_BEFORE_ALERT;
+  let failed = sortingFailing || vectorsFailing;
   const alertOnce = async (kind: keyof typeof alertsSent, value: string, alert: GroomingAlert): Promise<void> => {
     if (alertsSent[kind] === value) return;
     try {
@@ -140,15 +165,22 @@ export async function runBudgetedGrooming(
     }
   };
 
-  if (cycles >= BAD_RUNS_BEFORE_ALERT) {
+  if (sortingFailing) {
     await alertOnce('failing', 'yes', {
       subject: 'Memory sorter: three bad runs in a row',
       body: `The hourly memory sorter has had ${cycles} bad runs in a row. Messages are still stored, but they are not being sorted.\n\nLast error: ${skipped ?? result?.retryQueue[0]?.lastError ?? 'see the job output'}`,
     });
   }
+  if (vectorsFailing) {
+    await alertOnce('vectors', 'yes', {
+      subject: 'Memory: adding missing search vectors failed three runs in a row',
+      body: `Messages saved without a search vector have not been completed for ${vectorCycles} runs. They are stored, and word search finds them.\n\nLast result: ${vectors}`,
+    });
+  }
   if (budget?.limit && budget.remaining < budget.limit * LOW_BUDGET_SHARE) {
-    // The limit resets on the first of the month, UTC, so one alert per UTC month.
-    await alertOnce('lowBudget', nowIso.slice(0, 7), {
+    // The limit resets on the first of the month, UTC, so one alert per UTC month,
+    // and another if a raised limit runs low too.
+    await alertOnce('lowBudget', `${nowIso.slice(0, 7)}:${budget.limit}`, {
       subject: 'Memory key: less than 20 percent of the monthly limit is left',
       body: `${budget.remaining.toFixed(3)} of ${budget.limit} dollars is left on the OpenRouter key until the first of the month. At zero, saving and searching memory stop for every agent.${skipped ? '\n\nSorting is already switched off to protect what is left.' : ''}`,
     });
@@ -168,5 +200,5 @@ export async function runBudgetedGrooming(
     });
   }
 
-  return { result, classifierFailureCycles: cycles, alertsSent, skipped, vectors, failed };
+  return { result, classifierFailureCycles: cycles, vectorFailureCycles: vectorCycles, alertsSent, skipped, vectors, failed };
 }

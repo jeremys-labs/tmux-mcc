@@ -288,6 +288,25 @@ describe('open brain runtime', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['service', undefined] as const)('tries a save again when it is refused (mode %s)', async (serviceMode) => {
+    vi.useFakeTimers();
+    try {
+      const refused = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+      const body = serviceMode ? { text: 'saved' } : { result: { content: [{ type: 'text', text: 'saved' }] } };
+      const fetchMock = vi.fn().mockRejectedValueOnce(refused).mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+      const save = callOpenBrainTool({
+        agentId: 'eli', endpointUrl: 'http://ob1.test', agentMemoryKey: 'k', serviceUrl: 'http://service.test', serviceMode,
+      }, 'capture_agent_memory', {});
+      await vi.runAllTimersAsync();
+      expect((await save).text).toBe('saved');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('does not retry permanent authentication failures', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: false,
