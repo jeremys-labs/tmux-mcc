@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { parseArgs as parseScheduledRuntimeArgs } from '../runtime-scheduled-job.js';
 import {
   buildScheduledRuntimeJobPlan,
@@ -11,8 +11,14 @@ import {
   runtimeFromExecutor,
 } from './scheduled-runtime-job.js';
 
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
 function fixture() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scheduled-runtime-job-'));
+  roots.push(dir);
   const openBrainRoot = path.join(dir, 'open-brain');
   const agentDir = path.join(dir, 'agents', 'isla');
   fs.mkdirSync(path.join(agentDir, '.claude', 'discord'), { recursive: true });
