@@ -247,7 +247,20 @@ const mail = (id = 'msg_1') => ({
 });
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** A clock that moves 1 ms per step and stands still while the Mac is too busy to run the test. */
+function useSteadyClock(): void {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true, advanceTimeDelta: 1,
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+}
+
 describe('delivering a prompt to Claude', () => {
+  useSteadyClock();
+
   it('types once and resolves on the turn', async () => {
     const claude = new FakeClaude();
     await claude.delivery().deliver(mail());
@@ -450,6 +463,7 @@ describe('delivering a prompt to Claude', () => {
 });
 
 describe('acking', () => {
+  useSteadyClock();
   const events = () => createRuntimeEventEmitter({ agent: 'nova', runtime: 'claude', sinks: [] });
   beforeEach(() => { vi.stubEnv('OPEN_BRAIN_RUNTIME_DISABLED', '1'); vi.stubEnv('AGENTS_ROOT', projectDir()); });
   afterEach(() => vi.unstubAllEnvs());
