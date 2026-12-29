@@ -82,9 +82,16 @@ const PRIVATE_KEY = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----(?:(?!
  * "-----BEGIN PRIVATE KEY-----" keeps the rest of its text.
  */
 const LINE_END = "(?:\\s|\\\\+[nr])";
+/**
+ * Up to five header lines; behind the last one the key may follow after a space. One line is one header, however many
+ * "A: " it has: when a line could be split in several ways, 400 characters took seconds.
+ */
+const HEADER = "[\\w-]+: [^\\n\\\\]*";
+const NEXT_LINE = `(?:\\n|\\\\+[nr])${LINE_END}*`;
+const HEADERS = `(?:${HEADER}${NEXT_LINE}){0,4}(?:${HEADER}(?:${NEXT_LINE}|[^\\S\\n]))?`;
 const CUT_PRIVATE_KEY = new RegExp(
   "-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----" +
-    `${LINE_END}*(?:[\\w-]+: [^\\n\\\\]*${LINE_END}+){0,5}(?:[A-Za-z0-9+/=]{16,}${LINE_END}*)+`,
+    `${LINE_END}*${HEADERS}(?:[A-Za-z0-9+/=]{16,}${LINE_END}*)+`,
   "g",
 );
 
