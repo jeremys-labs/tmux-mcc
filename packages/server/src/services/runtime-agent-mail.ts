@@ -13,6 +13,7 @@ import {
   runInboundRuntimeTurn,
   type RuntimeEventEmitter,
 } from './runtime-events.js';
+import { KeptForLater } from './unsaved-memories.js';
 import type { DeliveredIdSet } from './runtime-delivered-ids.js';
 import type { EnqueueOptions } from './runtime-task-queue.js';
 
@@ -48,6 +49,21 @@ function appendRuntimeLog(runtimeLogPath: string, line: string): void {
   appendRuntimeLogLine(runtimeLogPath, line);
 }
 
+/** A mail to a working agent is tried every 90 seconds or so. What the first try saved and found is kept here. */
+interface Prepared { saved: boolean; foundMemory: { text?: string } }
+const prepared = new Map<string, Prepared>();
+const MAX_PREPARED = 100;
+
+function preparedFor(key: string): Prepared {
+  const known = prepared.get(key);
+  if (known) return known;
+  // Mails that an agent reads in its inbox never come back here, so the oldest have to go.
+  if (prepared.size >= MAX_PREPARED) prepared.delete(prepared.keys().next().value!);
+  const fresh: Prepared = { saved: false, foundMemory: {} };
+  prepared.set(key, fresh);
+  return fresh;
+}
+
 export async function deliverRuntimeAgentMail(input: RuntimeAgentMailDeliveryInput): Promise<void> {
   const {
     agentKey,
@@ -66,11 +82,14 @@ export async function deliverRuntimeAgentMail(input: RuntimeAgentMailDeliveryInp
     source: 'agent_mail',
     messageId: message.id,
     preparePrompt: async () => {
-      if (openBrainConfig) {
+      const before = preparedFor(`${agentKey}:${message.id}`);
+      if (openBrainConfig && !before.saved) {
         try {
           await captureAgentMailMessage(openBrainConfig, message);
+          before.saved = true;
           appendRuntimeLog(runtimeLogPath, `captured mail ${message.id} to open-brain raw_capture`);
         } catch (error) {
+          before.saved = error instanceof KeptForLater;
           appendRuntimeLog(runtimeLogPath, `open-brain mail capture error ${message.id}: ${String(error)}`);
         }
       }
@@ -82,6 +101,7 @@ export async function deliverRuntimeAgentMail(input: RuntimeAgentMailDeliveryInp
         text: message.bodyMd,
         project: message.relatedProject,
         openBrainConfig,
+        foundMemory: before.foundMemory,
       }).catch((error) => {
         appendRuntimeLog(runtimeLogPath, `answer-context mail error ${message.id}: ${String(error)}`);
         return '';
@@ -99,6 +119,7 @@ export async function deliverRuntimeAgentMail(input: RuntimeAgentMailDeliveryInp
     },
     acknowledgeDelivery: () => {
       mailStore.ackMessage(agentKey, message.id);
+      prepared.delete(`${agentKey}:${message.id}`);
       appendRuntimeLog(runtimeLogPath, `acknowledged mail ${message.id}`);
     },
   });

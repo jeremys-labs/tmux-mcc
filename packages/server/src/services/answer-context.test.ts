@@ -430,6 +430,25 @@ describe('answer context', () => {
     expect(context).toContain('<governed_memory>');
   });
 
+  it('searches once for a message that is delivered again, but gives the time of the delivery', async () => {
+    const answer = (text: string) => ({ ok: true, text: async () => `data: ${JSON.stringify({ result: { content: [{ type: 'text', text }] }, jsonrpc: '2.0', id: 1 })}\n\n` });
+    const fetchMock = vi.fn().mockRejectedValueOnce(new TypeError('fetch failed')).mockRejectedValueOnce(new TypeError('fetch failed')).mockResolvedValue(answer('Jeremy likes tea'));
+    vi.stubGlobal('fetch', fetchMock);
+    const foundMemory = {};
+    const build = (now: string) => buildAnswerContext({
+      agentKey: 'eli', source: 'agent_mail', text: 'What does Jeremy like?', now: new Date(now), foundMemory,
+      openBrainConfig: { agentId: 'eli', endpointUrl: 'https://example.test/open-brain', agentMemoryKey: 'agent-secret' },
+    });
+    // A failed search is not handed on.
+    expect(await build('2026-12-30T15:00:00Z')).toContain('Memory retrieval is currently unavailable.');
+    const first = await build('2026-12-30T15:10:00Z'), later = await build('2026-12-30T19:45:00Z');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(first).toContain('10:10 AM');
+    expect(later).toContain('2:45 PM');
+    expect(later).not.toContain('10:10 AM');
+    for (const context of [first, later]) expect(context).toContain('Jeremy likes tea');
+  });
+
   it('adds recent activity fallback search on fresh session first turn', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({

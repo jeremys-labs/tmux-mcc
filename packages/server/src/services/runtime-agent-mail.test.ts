@@ -10,6 +10,9 @@ import {
 import { createRuntimeEventEmitter } from './runtime-events.js';
 import { createRuntimeTaskQueue } from './runtime-task-queue.js';
 import { createBoundedIdSet } from './runtime-delivered-ids.js';
+import { buildAnswerContext } from './answer-context.js';
+import { captureAgentMailMessage } from './open-brain-runtime.js';
+import { KeptForLater } from './unsaved-memories.js';
 
 vi.mock('fs', () => ({
   default: {
@@ -340,5 +343,55 @@ describe('runtime agent-mail delivery', () => {
 
     enqueueRuntimeAgentMailMessages(base);
     expect(queued).toHaveLength(1);
+  });
+});
+
+describe('a mail that is tried again because the agent is working', () => {
+  const save = vi.mocked(captureAgentMailMessage), build = vi.mocked(buildAnswerContext);
+  const openBrainConfig = { agentId: 'enzo', endpointUrl: 'https://example.test', agentMemoryKey: 'k' };
+  const deliver = (id: string, works: boolean, agentKey = 'enzo') => deliverRuntimeAgentMail({
+    agentKey, message: message({ id }), mailStore: { ackMessage: vi.fn(() => message()) }, openBrainConfig,
+    events: createRuntimeEventEmitter({ agent: agentKey, runtime: 'claude', sinks: [] }),
+    submitPrompt: async () => { if (!works) throw new Error('Claude is working'); }, runtimeLogPath: '/tmp/enzo.log',
+  });
+  const reset = () => { save.mockReset(); build.mockClear(); };
+
+  it('is saved once, and hands the first search on to the later tries', async () => {
+    reset();
+    await expect(deliver('again', false)).rejects.toThrow('working');
+    build.mock.calls[0][0].foundMemory!.text = 'found';
+    await expect(deliver('again', false)).rejects.toThrow('working');
+    await deliver('other', true);
+    await deliver('again', true);
+    expect(save.mock.calls.map(([, mail]) => mail.id)).toEqual(['again', 'other']);
+    expect(build.mock.calls.map(([input]) => input.foundMemory?.text)).toEqual(['found', 'found', undefined, 'found']);
+  });
+
+  it('is prepared anew when it comes back after it was delivered', async () => {
+    reset();
+    await deliver('back', true);
+    await deliver('back', true);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('is not saved again when the failed save was kept, but is when it was not', async () => {
+    reset();
+    save.mockRejectedValueOnce(new KeptForLater('546'));
+    await expect(deliver('kept', false)).rejects.toThrow('working');
+    await deliver('kept', true);
+    expect(save).toHaveBeenCalledTimes(1);
+    save.mockRejectedValueOnce(new Error('disk is full'));
+    await expect(deliver('lost', false)).rejects.toThrow('working');
+    await deliver('lost', true);
+    expect(save).toHaveBeenCalledTimes(3);
+  });
+
+  it('remembers a limited number of mails', async () => {
+    reset();
+    for (let n = 0; n <= 100; n++) await expect(deliver(`many${n}`, false)).rejects.toThrow('working');
+    await deliver('many100', true);
+    expect(save).toHaveBeenCalledTimes(101);
+    await deliver('many0', true);
+    expect(save).toHaveBeenCalledTimes(102);
   });
 });

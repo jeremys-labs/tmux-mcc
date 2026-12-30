@@ -6,7 +6,7 @@ import { callAgentMemoryServiceTool, withSaveRetry } from '@agent-system/agent-m
 import type { CodexBridgeInboxEntry } from '../types/codex-bridge.js';
 import { discordAuthor, gatewayPromptOrigin } from './discord-authors.js';
 import { noteCopy } from './conversation-folder.js';
-import { keepUnsaved } from './unsaved-memories.js';
+import { forgetSaved, keepUntilSaved, KeptForLater } from './unsaved-memories.js';
 import { memoriesFromNotice, type PromptMemory } from './machine-notices.js';
 import { redactPayload } from './open-brain-hook-helpers.js';
 
@@ -442,18 +442,27 @@ export const memoryIdOf = (text: string): string | undefined => text.match(/\| i
 /** An agent waits for its message until this is done. A slow save is given up here and sent again later. */
 const CAPTURE_TIMEOUT_MS = 20_000;
 
-/** Saves a memory. If that fails, it is kept for the hourly job, and the error goes on to the caller. */
-async function captureOrKeep(config: OpenBrainRuntimeConfig, args: Record<string, unknown>): Promise<ToolCallResult> {
+function keep(args: Record<string, unknown>): boolean {
   try {
-    return await callOpenBrainTool(config, 'capture_agent_memory', args, { attemptTimeoutMs: CAPTURE_TIMEOUT_MS });
+    keepUntilSaved(args);
+    return true;
   } catch (error) {
-    try {
-      keepUnsaved(args, error);
-    } catch (keeping) {
-      process.stderr.write(`[open-brain-runtime] the unsaved memory could not be kept: ${String(keeping)}\n`);
-    }
-    throw error;
+    process.stderr.write(`[open-brain-runtime] the memory could not be kept before saving: ${String(error)}\n`);
+    return false;
   }
+}
+
+/** Saves a memory. It is on disk before, so a failure or a killed process leaves it to the hourly job. */
+async function captureOrKeep(config: OpenBrainRuntimeConfig, args: Record<string, unknown>): Promise<ToolCallResult> {
+  const kept = keep(args);
+  let result: ToolCallResult;
+  try {
+    result = await callOpenBrainTool(config, 'capture_agent_memory', args, { attemptTimeoutMs: CAPTURE_TIMEOUT_MS });
+  } catch (error) {
+    throw kept ? new KeptForLater(`${String(error)} (kept, the hourly job saves it)`) : error;
+  }
+  if (kept) forgetSaved(args);
+  return result;
 }
 
 async function safeCapture(
@@ -461,14 +470,16 @@ async function safeCapture(
   args: Record<string, unknown>,
   label: string,
   onSaved?: (id: string | undefined) => void,
-): Promise<void> {
+): Promise<'saved' | 'kept' | 'lost'> {
   // Capture failures must never block the agent turn. Log to stderr and
   // swallow — the runtime hook is fire-and-forget from Claude's perspective.
   try {
     const { text } = await captureOrKeep(config, args);
     onSaved?.(memoryIdOf(text));
+    return 'saved';
   } catch (error) {
     process.stderr.write(`[open-brain-runtime] ${label} capture failed (non-blocking): ${String(error)}\n`);
+    return error instanceof KeptForLater ? 'kept' : 'lost';
   }
 }
 
@@ -543,15 +554,23 @@ export async function captureClaudePromptEvent(
   // Read before any clean-up: that changes spacing, and a notice carries JSON.
   const fromNotice = memoriesFromNotice(promptText);
   if (fromNotice) {
-    for (const memory of fromNotice) {
-      const content = normalizeCapturedText(stripInjectedContext(memory.content));
-      if (content) await savePrompt(config, payload, { ...memory, content });
+    const saves = fromNotice
+      .map((memory) => ({ ...memory, content: normalizeCapturedText(stripInjectedContext(memory.content)) }))
+      .filter((memory) => memory.content)
+      .map((memory) => ({ memory, args: promptMemoryArgs(config, payload, memory) }));
+    // All of them first: Claude Code kills this hook after 30 seconds.
+    const allKept = saves.map(({ args }) => keep(args)).every(Boolean);
+    for (const { memory, args } of saves) {
+      const outcome = await safeCapture(config, args, 'claude_prompt', (id) => noteCopy(memory.source_ref, config.agentId, id));
+      // OB1 is in trouble. The rest is kept, and waiting for each would use up the 30 seconds.
+      if (outcome === 'kept' && allKept) return;
     }
     return;
   }
   const cleaned = normalizeCapturedText(stripInjectedContext(normalizeCapturedText(promptText)));
   if (!cleaned) return;
-  await savePrompt(config, payload, { ...gatewayPromptOrigin(stripInjectedContext(promptText)), content: cleaned });
+  const args = promptMemoryArgs(config, payload, { ...gatewayPromptOrigin(stripInjectedContext(promptText)), content: cleaned });
+  await safeCapture(config, args, 'claude_prompt');
 }
 
 /**
@@ -571,11 +590,11 @@ function withHeading(agentId: string, { author, origin, content }: PromptMemory)
   ].join('\n');
 }
 
-async function savePrompt(
+function promptMemoryArgs(
   config: OpenBrainRuntimeConfig,
   payload: Record<string, unknown>,
   memory: PromptMemory,
-): Promise<void> {
+): Record<string, unknown> {
   const content = withHeading(config.agentId, memory);
   const sessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
   const promptId = typeof payload.prompt_id === 'string'
@@ -588,24 +607,19 @@ async function savePrompt(
   // this agent's private context. Skip the raw_capture buffer and write
   // directly to private_agent/context. source_ref is stable+idempotent
   // (sessionId + promptId) so retries don't create duplicates.
-  await safeCapture(
-    config,
-    {
-      agent_id: config.agentId,
-      scope: 'private_agent',
-      project: resolveProjectFromCwd(payload),
-      audience: [config.agentId],
-      authority: 'context',
-      confidence: OWN_AGENT_CONFIDENCE,
-      source_type: 'claude_prompt',
-      source_ref: memory.source_ref ?? stablePromptSourceRef(sessionId, promptId, content),
-      ...(memory.author ? { author: memory.author } : {}),
-      ...(memory.author_id ? { author_id: memory.author_id } : {}),
-      content,
-    },
-    'claude_prompt',
-    (id) => noteCopy(memory.source_ref, config.agentId, id),
-  );
+  return {
+    agent_id: config.agentId,
+    scope: 'private_agent',
+    project: resolveProjectFromCwd(payload),
+    audience: [config.agentId],
+    authority: 'context',
+    confidence: OWN_AGENT_CONFIDENCE,
+    source_type: 'claude_prompt',
+    source_ref: memory.source_ref ?? stablePromptSourceRef(sessionId, promptId, content),
+    ...(memory.author ? { author: memory.author } : {}),
+    ...(memory.author_id ? { author_id: memory.author_id } : {}),
+    content,
+  };
 }
 
 function compactExcerpt(value: unknown, maxLength = 1200): string {
