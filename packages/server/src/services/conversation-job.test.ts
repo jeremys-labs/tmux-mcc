@@ -366,6 +366,15 @@ it('the daily report counts what is missing and shows each review item until its
   expect(dailyReport(folder, log, NOW).body).not.toContain('Jeremy likes private');
 });
 
+it('the daily report has nothing outside quotes that agent-mail would refuse', () => {
+  fs.mkdirSync(path.join(folder, 'judged'), { recursive: true });
+  fs.writeFileSync(path.join(folder, 'judged', 'k.json'), JSON.stringify({ key: 'k', owner: 'eli', judgedAt: NOW.toISOString(), messages: [], ids: [],
+    plan: { save: [], review: [{ text: "I'll fly tomorrow.\nIt takes 3 days", reason: 'next week is unclear', from: ['m'] }] } }));
+  const { body } = dailyReport(folder, [], NOW);
+  expect(body).toContain("> - eli: I'll fly tomorrow.\n> It takes 3 days\n>   Why: next week is unclear. Message m");
+  expect(body.split('\n').filter((line) => !line.startsWith('>')).join('\n')).not.toMatch(/hour|day[^:]*\d|days|tomorrow|week/);
+});
+
 /** The hook's own memory of a message, and which of them the agents can still find. */
 const copyOf = (id: string, agent = 'eli') => writeCopy(folder, { message: id, agent, memory: `copy-${id}-${agent}` });
 const active = () => fs.readdirSync(path.join(folder, 'copies'))

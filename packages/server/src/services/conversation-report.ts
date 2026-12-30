@@ -13,6 +13,9 @@ export interface LogLine { ts: string | number; event: string; id?: string; chan
 const RECEIVED = ['receipt_reacted', 'receipt_failed'];
 const RECORDED = 'conversation_recorded', LEFT_OUT = 'conversation_left_out', NOT_RECORDED = 'conversation_not_recorded';
 
+/** agent-mail refuses a mail that puts work off or estimates in hours or days, except in quoted text. */
+const quoted = (text: string) => text.replace(/^/gm, '> ');
+
 /** The daily mail to Isla: whether every message arrived, what it cost, and what a person has to decide. */
 export function dailyReport(folder: string, log: LogLine[], now: Date): { subject: string; body: string; done: () => void } {
   const since = now.getTime() - 24 * 3_600_000;
@@ -34,7 +37,7 @@ export function dailyReport(folder: string, log: LogLine[], now: Date): { subjec
   const setAside = waiting.filter((message) => failedRuns(folder, message.id) >= MAX_FAILED_RUNS).map((message) => message.id);
   const unsaved = open.filter((item) => item.ids.length < item.plan.save.length).length;
   const review = open.flatMap((item) => item.plan.review.map((fact) =>
-    `- ${item.owner}: ${fact.text}\n  Why: ${fact.reason}. Message ${fact.from.join(', ')}`));
+    quoted(`- ${item.owner}: ${fact.text}\n  Why: ${fact.reason}. Message ${fact.from.join(', ')}`)));
   const oldest = waiting.length ? `, the oldest from ${minute(Math.min(...waiting.map((message) => message.at)))}` : '';
 
   const lastRunFile = path.join(folder, 'last-run');
@@ -44,7 +47,7 @@ export function dailyReport(folder: string, log: LogLine[], now: Date): { subjec
 
   const body = [
     ...(isOff(folder) ? ['**The job is switched off.** Messages are still collected.', ''] : []),
-    `**Messages in the last 24 hours:** ${received.size} received, ${recorded.size} stored for review, ${leftOut.size} left out on purpose, ${lost.length} missing.`,
+    `**Messages since this time yesterday:** ${received.size} received, ${recorded.size} stored for review, ${leftOut.size} left out on purpose, ${lost.length} missing.`,
     ...(lost.length ? [`Missing: ${lost.join(', ')}`] : []),
     ...[...reasons].map(([reason, ids]) => `- ${ids.size}: ${reason}`),
     '',
