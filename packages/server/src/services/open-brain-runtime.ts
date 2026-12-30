@@ -6,6 +6,7 @@ import { callAgentMemoryServiceTool, withSaveRetry } from '@agent-system/agent-m
 import type { CodexBridgeInboxEntry } from '../types/codex-bridge.js';
 import { discordAuthor, gatewayPromptOrigin } from './discord-authors.js';
 import { noteCopy } from './conversation-folder.js';
+import { keepUnsaved } from './unsaved-memories.js';
 import { memoriesFromNotice, type PromptMemory } from './machine-notices.js';
 import { redactPayload } from './open-brain-hook-helpers.js';
 
@@ -380,7 +381,7 @@ export async function captureDiscordInboxEntry(
   const content = redactPayload(entry.content).trim();
   if (!content) return;
 
-  await callOpenBrainTool(config, 'capture_agent_memory', {
+  await captureOrKeep(config, {
     agent_id: config.agentId,
     scope: 'raw_capture',
     project: 'agent-runtime',
@@ -438,6 +439,23 @@ const OWN_AGENT_CONFIDENCE = 0.7;
 /** The id OB1 gives back after saving. */
 export const memoryIdOf = (text: string): string | undefined => text.match(/\| id=([0-9a-f-]{36})/)?.[1];
 
+/** An agent waits for its message until this is done. A slow save is given up here and sent again later. */
+const CAPTURE_TIMEOUT_MS = 20_000;
+
+/** Saves a memory. If that fails, it is kept for the hourly job, and the error goes on to the caller. */
+async function captureOrKeep(config: OpenBrainRuntimeConfig, args: Record<string, unknown>): Promise<ToolCallResult> {
+  try {
+    return await callOpenBrainTool(config, 'capture_agent_memory', args, { attemptTimeoutMs: CAPTURE_TIMEOUT_MS });
+  } catch (error) {
+    try {
+      keepUnsaved(args, error);
+    } catch (keeping) {
+      process.stderr.write(`[open-brain-runtime] the unsaved memory could not be kept: ${String(keeping)}\n`);
+    }
+    throw error;
+  }
+}
+
 async function safeCapture(
   config: OpenBrainRuntimeConfig,
   args: Record<string, unknown>,
@@ -447,7 +465,7 @@ async function safeCapture(
   // Capture failures must never block the agent turn. Log to stderr and
   // swallow — the runtime hook is fire-and-forget from Claude's perspective.
   try {
-    const { text } = await callOpenBrainTool(config, 'capture_agent_memory', args);
+    const { text } = await captureOrKeep(config, args);
     onSaved?.(memoryIdOf(text));
   } catch (error) {
     process.stderr.write(`[open-brain-runtime] ${label} capture failed (non-blocking): ${String(error)}\n`);
@@ -687,7 +705,7 @@ export async function captureAgentMailMessage(
   ].filter(Boolean).join('\n\n'));
   if (!content.trim()) return;
 
-  await callOpenBrainTool(config, 'capture_agent_memory', {
+  await captureOrKeep(config, {
     agent_id: config.agentId,
     scope: 'raw_capture',
     project: message.relatedProject ?? 'agent-mail',
