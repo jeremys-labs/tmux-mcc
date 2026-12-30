@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
+import { settleCopies, type SetCopy } from './conversation-copies.js';
+import { readAll, write } from './conversation-folder.js';
 import { redactString } from './open-brain-hook-helpers.js';
 import {
   answerOf, applyCheck, checkPrompt, conversationPrompt, MAX_ANSWER_TOKENS, mergePlans, planConversation, secondLook,
@@ -45,6 +47,8 @@ export interface Judged {
   /** The memory of each saved fact, in the order of plan.save. */
   ids: string[];
   removed?: string[];
+  /** Everything was taken back, so the hook's copies of these messages are not hidden again. */
+  copiesStay?: boolean;
   reported?: boolean;
 }
 
@@ -57,6 +61,7 @@ export interface JobDependencies {
   ask: (model: string, messages: { role: string; content: string }[]) => Promise<{ response: unknown; cost: number | null }>;
   /** Gives back the id of the memory. Saving the same fact again gives the same id. */
   save: (owner: string, fact: { content: string; sourceRef: string; channel: string }) => Promise<string>;
+  setCopy: SetCopy;
 }
 
 export interface JobOutcome { judged: number; saved: number; review: number; waiting: number; setAside: number; stopped: string | null; errors: string[] }
@@ -76,16 +81,6 @@ export const minute = (seconds: number) => {
   const date = new Date(seconds * 1000);
   return `${day(date)} ${new Intl.DateTimeFormat('en-GB', { timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit' }).format(date)} ET`;
 };
-
-export function write(file: string, value: unknown): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(`${file}.new`, JSON.stringify(value), { mode: 0o600 });
-  fs.renameSync(`${file}.new`, file);
-}
-export function readAll<T>(folder: string): T[] {
-  if (!fs.existsSync(folder)) return [];
-  return fs.readdirSync(folder).filter((name) => name.endsWith('.json')).sort().map((name) => JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')) as T);
-}
 
 /** Throws when the amount can't be read: not knowing is no reason to spend. */
 export function spentToday(folder: string, now: Date): number {
@@ -314,6 +309,10 @@ async function run(dependencies: JobDependencies): Promise<JobOutcome> {
   else if (suspect) {
     outcome.stopped ??= 'OpenRouter is not answering';
     outcome.errors.push(suspect.error.message);
+  }
+  if (!isOff(folder)) {
+    const copies = await settleCopies(folder, dependencies.setCopy).catch((error: unknown) => ({ errors: [`copies: ${String(error).slice(0, 200)}`] }));
+    outcome.errors.push(...copies.errors);
   }
   outcome.waiting = readAll(waitingFolder).length;
   return outcome;

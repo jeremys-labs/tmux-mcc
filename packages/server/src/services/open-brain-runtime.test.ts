@@ -602,6 +602,36 @@ describe('open brain runtime', () => {
     expect({ author: args.author, author_id: args.author_id }).toEqual(expected);
   });
 
+  it('notes the memory of a Buzz message for the conversation job, and never fails because of it', async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'copies-'));
+    vi.stubEnv('BUZZ_CONVERSATION_DIR', folder);
+    const memory = '0f73f8e3-4bd7-4069-b6db-d944837ce22d', event = 'e'.repeat(64);
+    const reply = (text: string) => vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, text: async () => `data: ${JSON.stringify({ result: { content: [{ type: 'text', text }] }, jsonrpc: '2.0', id: 1 })}\n\n`,
+    }));
+    const send = (prompt: string) => captureClaudePromptEvent({ agentId: 'eli', endpointUrl: 'https://example.test/open-brain', agentMemoryKey: 'k' }, prompt, { session_id: 's', prompt_id: 'p' });
+    const payload = JSON.stringify({ id: event, pubkey: 'bcba84a083c53a35409a1500263346a2521061bf727e02a314ec00e9d0d71a67', content: 'I like tea', created_at: 1798718400 }, null, 2);
+    const notice = `[Event Inbox] New buzz event for eli.\nid: 1\ntype: buzz.message\nroute: c1\npayload:\n${payload}\n`;
+    const notes = () => fs.existsSync(path.join(folder, 'copies')) ? fs.readdirSync(path.join(folder, 'copies')) : [];
+    try {
+      reply('Captured governed memory for eli');
+      await send(notice);
+      reply(`Captured governed memory for eli | id=${memory}`);
+      await send('I like tea');
+      expect(notes()).toEqual([]);
+      await send(notice);
+      expect(notes()).toEqual([`${event}.eli.json`]);
+      const note = path.join(folder, 'copies', notes()[0]);
+      expect(JSON.parse(fs.readFileSync(note, 'utf8'))).toEqual({ message: event, agent: 'eli', memory });
+      expect(fs.statSync(note).mode & 0o777).toBe(0o600);
+      vi.stubEnv('BUZZ_CONVERSATION_DIR', note);
+      await expect(send(notice)).resolves.toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it('strips injected answer-context envelopes before capturing prompts', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,

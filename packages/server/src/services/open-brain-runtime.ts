@@ -5,6 +5,7 @@ import type { AgentMailMessage } from '@agent-comms/mailbox';
 import { callAgentMemoryServiceTool, withSaveRetry } from '@agent-system/agent-memory';
 import type { CodexBridgeInboxEntry } from '../types/codex-bridge.js';
 import { discordAuthor, gatewayPromptOrigin } from './discord-authors.js';
+import { noteCopy } from './conversation-folder.js';
 import { memoriesFromNotice, type PromptMemory } from './machine-notices.js';
 import { redactPayload } from './open-brain-hook-helpers.js';
 
@@ -434,15 +435,20 @@ function resolveProjectFromCwd(payload: Record<string, unknown>): string {
 
 const OWN_AGENT_CONFIDENCE = 0.7;
 
+/** The id OB1 gives back after saving. */
+export const memoryIdOf = (text: string): string | undefined => text.match(/\| id=([0-9a-f-]{36})/)?.[1];
+
 async function safeCapture(
   config: OpenBrainRuntimeConfig,
   args: Record<string, unknown>,
   label: string,
+  onSaved?: (id: string | undefined) => void,
 ): Promise<void> {
   // Capture failures must never block the agent turn. Log to stderr and
   // swallow — the runtime hook is fire-and-forget from Claude's perspective.
   try {
-    await callOpenBrainTool(config, 'capture_agent_memory', args);
+    const { text } = await callOpenBrainTool(config, 'capture_agent_memory', args);
+    onSaved?.(memoryIdOf(text));
   } catch (error) {
     process.stderr.write(`[open-brain-runtime] ${label} capture failed (non-blocking): ${String(error)}\n`);
   }
@@ -580,6 +586,7 @@ async function savePrompt(
       content,
     },
     'claude_prompt',
+    (id) => noteCopy(memory.source_ref, config.agentId, id),
   );
 }
 

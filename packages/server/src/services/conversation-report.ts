@@ -1,8 +1,10 @@
 import fs from 'fs';
 import path from 'path';
 import {
-  DAILY_LIMIT_USD, failedRuns, isOff, MAX_FAILED_RUNS, minute, readAll, spentToday, write, type Judged, type WaitingMessage,
+  DAILY_LIMIT_USD, failedRuns, isOff, MAX_FAILED_RUNS, minute, spentToday, type Judged, type WaitingMessage,
 } from './conversation-job.js';
+import { settleCopies, type SetCopy } from './conversation-copies.js';
+import { readAll, write } from './conversation-folder.js';
 
 /** What the subscribers logged about one of the person's messages. */
 export interface LogLine { ts: string | number; event: string; id?: string; channel?: string; reason?: string }
@@ -86,19 +88,30 @@ export function listSaved(folder: string, since = ''): string {
   ])].join('\n');
 }
 
-/** Takes one saved memory, or all of them, out of the agents' search. OB1 keeps the text, so this can be undone. */
-export async function removeSaved(folder: string, which: string, reject: (owner: string, id: string) => Promise<void>): Promise<number> {
-  let count = 0;
+/**
+ * Takes one saved memory, or all of them, out of the agents' search, and makes the hook's copies of those
+ * messages active again. OB1 keeps the text, so this can be undone. Repeating it finishes what failed.
+ */
+export async function removeSaved(folder: string, which: string, reject: (owner: string, id: string) => Promise<void>, setCopy: SetCopy): Promise<{ removed: number; broughtBack: number; errors: string[] }> {
+  let removed = 0;
+  const errors: string[] = [];
   for (const item of readAll<Judged>(path.join(folder, 'judged'))) {
+    const keep = () => write(path.join(folder, 'judged', `${item.key}.json`), item);
+    if (which === 'all' && !item.copiesStay) { item.copiesStay = true; keep(); }
     for (const id of item.ids) {
       if ((which !== 'all' && which !== id) || item.removed?.includes(id)) continue;
-      await reject(item.owner, id);
-      item.removed = [...item.removed ?? [], id];
-      write(path.join(folder, 'judged', `${item.key}.json`), item);
-      count += 1;
+      try {
+        await reject(item.owner, id);
+        item.removed = [...item.removed ?? [], id];
+        keep();
+        removed += 1;
+      } catch (error) {
+        errors.push(`memory ${id}: ${String(error).slice(0, 200)}`);
+      }
     }
   }
-  return count;
+  const copies = await settleCopies(folder, setCopy, true);
+  return { removed, broughtBack: copies.broughtBack, errors: [...errors, ...copies.errors] };
 }
 
 /** Lines of every subscriber's log. A half-written last line is skipped. */
