@@ -332,7 +332,7 @@ export function formatDeliveryFailureAlert(report: RuntimeHealthReport): string 
  * Failure is reported, never swallowed: a routing change whose failure mode is silence
  * would reproduce the defect it exists to fix, one layer along.
  */
-async function sendOperatorMail(input: {
+export async function sendOperatorMail(input: {
   to: string;
   subject: string;
   body: string;
@@ -346,6 +346,8 @@ async function sendOperatorMail(input: {
       execFile('agent-mail', [
         'send', '--from', 'marcus', '--to', input.to,
         '--type', 'note', '--subject', input.subject, '--body-file', file,
+        // An error text such as "retry in 2 hours" would be refused as an agent's estimate.
+        '--waits-on', 'nothing: automatic report, no promise in it',
       ], { env: { ...process.env, AGENT_MAIL_DIR: input.mailDir } }, (error, _stdout, stderr) => {
         if (error) reject(new Error(stderr || error.message));
         else resolve();
