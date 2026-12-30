@@ -449,11 +449,12 @@ it('hides a copy that was noted late, or saved a second time', async () => {
 it('switched off it hides nothing, also when that happens during a run', async () => {
   leave(message('tea'));
   copyOf('tea');
-  const { ask, run } = setup();
+  const { ask, setCopy, run } = setup();
   const answer = ask.getMockImplementation()!;
   ask.mockImplementation(async (model, question) => { switchJob(folder, false); return answer(model, question); });
   expect(await run()).toMatchObject({ judged: 1 });
   await run();
+  await removeSaved(folder, 'another', async () => undefined, setCopy);
   expect(active()).toEqual(['copy-tea-eli']);
   switchJob(folder, true);
   await run();
