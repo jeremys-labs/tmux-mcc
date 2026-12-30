@@ -68,6 +68,7 @@ describe('whose text is in the box', () => {
     expect(state(screen([box(folded)]), prompt)).toBe('ours');
   });
 
+  const signature = 'a1b2c3d4'.repeat(10);
   // The two boxes that stuck on 2026-12-30, row by row, with other words in them.
   const folds = {
     'a box full of folded blocks': {
@@ -88,6 +89,17 @@ describe('whose text is in the box', () => {
     'labels cut at every space': {
       rows: [box('row 0 of a mail [Pasted'), '  text #1 +20 lines] row 30 of a mail [Pasted text', `  #2 +27 lines]${rows[59]}`],
       prompt,
+      top: rule,
+    },
+    // Behind a long string without spaces, such as a signature, the row ends inside a word.
+    'a label cut inside a word': {
+      rows: [box(`{"sig":"${signature}[Pas`), '  ted text #1 +60 lines]tail end'],
+      prompt: `{"sig":"${signature}${prompt}tail end`,
+      top: rule,
+    },
+    'a label cut inside its number': {
+      rows: [box(`{"sig":"${signature}[Pasted text #1`), '  2 +60 lines]tail end'],
+      prompt: `{"sig":"${signature}${prompt}tail end`,
       top: rule,
     },
   };
