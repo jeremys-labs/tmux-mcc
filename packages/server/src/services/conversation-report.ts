@@ -35,6 +35,8 @@ export function dailyReport(folder: string, log: LogLine[], now: Date): { subjec
     `- ${item.owner}: ${fact.text}\n  Why: ${fact.reason}. Message ${fact.from.join(', ')}`));
   const oldest = waiting.length ? `, the oldest from ${minute(Math.min(...waiting.map((message) => message.at)))}` : '';
 
+  const lastRunFile = path.join(folder, 'last-run');
+  const lastRun = fs.existsSync(lastRunFile) ? JSON.parse(fs.readFileSync(lastRunFile, 'utf8')) as { at: string; stopped: string | null; errors: string[] } : null;
   let spent: string;
   try { spent = (spentToday(folder, now) * 100).toFixed(1); } catch { spent = 'AN UNREADABLE AMOUNT, so the job stands still,'; }
 
@@ -47,6 +49,7 @@ export function dailyReport(folder: string, log: LogLine[], now: Date): { subjec
     `**Since the last report:** ${open.length} conversations read, ${open.reduce((sum, item) => sum + item.ids.length, 0)} facts saved, ${review.length} to decide.`,
     ...(unsaved ? [`**Not fully saved yet:** ${unsaved} conversations. The next run tries again.`] : []),
     `**Waiting:** ${waiting.length} messages${oldest}.`,
+    `**Last run:** ${lastRun ? `${minute(Date.parse(lastRun.at) / 1000)}, ${[lastRun.stopped ?? 'finished', ...lastRun.errors].join('; ')}` : 'NONE YET'}.`,
     `**Spent today:** ${spent} of ${DAILY_LIMIT_USD * 100} cents.`,
     ...(setAside.length ? [`**Failed ${MAX_FAILED_RUNS} times and set aside:** ${setAside.join(', ')}`] : []),
     ...(review.length ? ['', '**To decide:**', ...review] : []),

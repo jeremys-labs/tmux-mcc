@@ -1,8 +1,10 @@
+import { spawn } from 'child_process';
+import { once } from 'events';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { conversationsOf, runConversationJob, spentToday, switchJob, type WaitingMessage } from './conversation-job.js';
+import { conversationsOf, NoAnswer, runConversationJob, ServiceDown, spentToday, switchJob, type WaitingMessage } from './conversation-job.js';
 import { dailyReport, listSaved, removeSaved } from './conversation-report.js';
 
 let folder: string;
@@ -130,7 +132,7 @@ it('switched off it neither asks nor saves, and afterwards it goes on where it w
   expect(await run()).toMatchObject({ judged: 0, saved: 0, waiting: 1, stopped: 'switched off' });
   expect(ask).not.toHaveBeenCalled();
   expect(save).not.toHaveBeenCalled();
-  expect(dailyReport(folder, [], NOW).body).toContain('switched off');
+  expect(dailyReport(folder, [], NOW).body).toContain('The job is switched off');
   switchJob(folder, true);
   ask.mockImplementation(answer);
   save.mockImplementation(async (_owner, fact) => `id-${fact.sourceRef}`);
@@ -194,6 +196,55 @@ it('a conversation that keeps failing is set aside and does not hold up the othe
   await run();
   expect(ask).toHaveBeenCalledTimes(paid);
   expect(dailyReport(folder, [], NOW).body).toContain('set aside:** bad');
+});
+
+it('an outage ends the run and is not held against any conversation', async () => {
+  leave(message('tea'), message('jazz', { channel: 'c2', at: noon + 1 }));
+  const { ask, run } = setup();
+  const answer = ask.getMockImplementation()!;
+  ask.mockImplementation(async () => { throw new ServiceDown('OpenRouter: 503'); });
+  for (let n = 1; n <= 4; n++) {
+    expect(await run()).toMatchObject({ judged: 0, waiting: 2, setAside: 0, stopped: 'OpenRouter is not answering', errors: ['OpenRouter: 503'] });
+    expect(ask).toHaveBeenCalledTimes(n);
+  }
+  expect(spentToday(folder, NOW)).toBe(0);
+  expect(dailyReport(folder, [], NOW).body).toContain('OpenRouter is not answering; OpenRouter: 503');
+  ask.mockImplementation(answer);
+  expect(await run()).toMatchObject({ judged: 2, waiting: 0 });
+});
+
+it('a timeout counts against the conversation and is booked, a refused question only counts', async () => {
+  leave(message('tea'));
+  const { ask, run } = setup();
+  ask.mockRejectedValueOnce(new NoAnswer('too long', true)).mockRejectedValueOnce(new NoAnswer('too long', true)).mockRejectedValueOnce(new NoAnswer('refused', false));
+  await run();
+  expect(spentToday(folder, NOW)).toBeCloseTo(0.05);
+  await run(); await run();
+  expect(spentToday(folder, NOW)).toBeCloseTo(0.1);
+  expect(await run()).toMatchObject({ judged: 0, setAside: 1 });
+  expect(ask).toHaveBeenCalledTimes(3);
+});
+
+it('two runs at once pay and save once', async () => {
+  leave(message('tea'));
+  const { ask, save, run } = setup();
+  const outcomes = await Promise.all([run(), run()]);
+  expect(outcomes.map((item) => item.stopped).sort()).toEqual(['another run is still going', null]);
+  expect(save).toHaveBeenCalledTimes(1);
+  const paid = ask.mock.calls.length;
+  await run();
+  expect(ask).toHaveBeenCalledTimes(paid);
+});
+
+it('a killed run leaves no lock behind', async () => {
+  leave(message('tea'));
+  const script = `const D=require('better-sqlite3');const d=new D(${JSON.stringify(path.join(folder, 'lock.db'))});d.exec('BEGIN EXCLUSIVE');console.log('held');setInterval(()=>{},1000)`;
+  const other = spawn(process.execPath, ['-e', script], { cwd: import.meta.dirname });
+  await once(other.stdout, 'data');
+  expect((await setup().run()).stopped).toBe('another run is still going');
+  other.kill('SIGKILL');
+  await once(other, 'exit');
+  expect(await setup().run()).toMatchObject({ judged: 1, stopped: null });
 });
 
 it('a late answer in a thread is read with what came before, and what is already saved', async () => {

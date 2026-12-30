@@ -5,27 +5,15 @@
 //   list [day]       everything it saved since that day (YYYY-MM-DD), next to the messages
 //   remove all | ID  takes what it saved out of the agents' search. Switch it off first.
 import path from 'path';
-import { isOff, runConversationJob, switchJob } from './services/conversation-job.js';
+import { alone, isOff, runConversationJob, switchJob } from './services/conversation-job.js';
+import { askModel } from './services/conversation-model.js';
 import { dailyReport, listSaved, readLogs, removeSaved } from './services/conversation-report.js';
-import { MAX_ANSWER_TOKENS } from './services/conversation-review.js';
 import { mailGroomingAlert, openRouterKey, readOpenRouterBudget } from './services/open-brain-grooming-budget.js';
 import { callOpenBrainTool, resolveOpenBrainRuntimeConfig } from './services/open-brain-runtime.js';
 
 const LOGS = process.env.BUZZ_LOG_DIR ?? '/Volumes/Repo-Drive/agent_docs/ops/buzz-relay';
 const FOLDER = process.env.BUZZ_CONVERSATION_DIR ?? path.join(LOGS, 'conversations');
 const AGENT_NAMES = ['Isla', 'Marcus', 'Eli', 'Nova', 'Remy', 'Hank', 'Zara', 'Theo', 'Lena'];
-
-async function ask(model: string, messages: { role: string; content: string }[]) {
-  const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${openRouterKey()}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, max_tokens: MAX_ANSWER_TOKENS, response_format: { type: 'json_object' }, messages }),
-    signal: AbortSignal.timeout(180_000),
-  });
-  if (!response.ok) throw new Error(`OpenRouter: ${response.status}`);
-  const answer = await response.json() as { usage?: { cost?: number } };
-  return { response: answer, cost: answer.usage?.cost ?? null };
-}
 
 function memoryOf(owner: string) {
   const config = resolveOpenBrainRuntimeConfig(owner);
@@ -66,7 +54,9 @@ if (command === 'off' || command === 'on') {
   process.stdout.write(`${listSaved(FOLDER, argument)}\n`);
 } else if (command === 'remove' && argument) {
   if (argument === 'all' && !isOff(FOLDER)) throw new Error('Switch the job off first, or it goes on saving.');
-  process.stdout.write(`${await removeSaved(FOLDER, argument, reject)} removed.\n`);
+  const removed = await alone(FOLDER, () => removeSaved(FOLDER, argument, reject));
+  if (removed === null) throw new Error('A run is still going. Try again in a few minutes.');
+  process.stdout.write(`${removed} removed.\n`);
 } else if (command === 'report') {
   const report = dailyReport(FOLDER, readLogs(LOGS), new Date());
   if (process.argv.includes('--dry-run')) {
@@ -83,7 +73,7 @@ if (command === 'off' || command === 'on') {
     now: () => new Date(),
     agentNames: AGENT_NAMES,
     keyLeft: async () => (await readOpenRouterBudget()).remaining,
-    ask,
+    ask: (model, messages) => askModel(openRouterKey(), model, messages),
     save,
   });
   process.stdout.write(`${JSON.stringify(outcome)}\n`);

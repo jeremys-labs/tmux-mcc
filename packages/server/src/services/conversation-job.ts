@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import Database from 'better-sqlite3';
 import { redactString } from './open-brain-hook-helpers.js';
 import {
   answerOf, applyCheck, checkPrompt, conversationPrompt, MAX_ANSWER_TOKENS, mergePlans, planConversation, secondLook,
@@ -52,15 +53,21 @@ export interface JobDependencies {
   now: () => Date;
   agentNames: string[];
   keyLeft: () => Promise<number>;
-  /** One paid question. `cost` is null when it isn't known. */
+  /** One paid question. `cost` is null when it isn't known. Throws ServiceDown or NoAnswer. */
   ask: (model: string, messages: { role: string; content: string }[]) => Promise<{ response: unknown; cost: number | null }>;
   /** Gives back the id of the memory. Saving the same fact again gives the same id. */
   save: (owner: string, fact: { content: string; sourceRef: string; channel: string }) => Promise<string>;
 }
 
-export interface JobOutcome { judged: number; saved: number; review: number; waiting: number; stopped: string | null; errors: string[] }
+export interface JobOutcome { judged: number; saved: number; review: number; waiting: number; setAside: number; stopped: string | null; errors: string[] }
 
 class OutOfMoney extends Error {}
+/** The request failed for a reason that has nothing to do with the conversation. The run ends. */
+export class ServiceDown extends Error {}
+/** The service can't answer this conversation. That counts against it. `mayCost`: it may still be on the bill. */
+export class NoAnswer extends Error {
+  constructor(message: string, readonly mayCost: boolean) { super(message); }
+}
 
 const day = (date: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(date);
 export const minute = (seconds: number) => {
@@ -141,9 +148,13 @@ async function judge(conversation: Conversation, earlier: Judged[], dependencies
     for (let attempt = 0; attempt < 3; attempt++) {
       const spent = spentToday(folder, now());
       if (spent >= DAILY_LIMIT_USD) throw new OutOfMoney();
-      const { response, cost } = await dependencies.ask(model, question);
       // Written down at once: a crash later must not make the day look cheaper than it was.
-      write(path.join(folder, 'spent', `${day(now())}.json`), spent + (cost ?? UNKNOWN_COST_USD));
+      const book = (cost: number | null) => write(path.join(folder, 'spent', `${day(now())}.json`), spent + (cost ?? UNKNOWN_COST_USD));
+      const { response, cost } = await dependencies.ask(model, question).catch((error: unknown) => {
+        if (error instanceof NoAnswer && error.mayCost) book(null);
+        throw error;
+      });
+      book(cost);
       try {
         return read(answerOf(response as Parameters<typeof answerOf>[0]));
       } catch (error) {
@@ -180,10 +191,37 @@ async function saveFacts(item: Judged, dependencies: JobDependencies): Promise<n
   return count;
 }
 
+/** Runs `work` unless another process is at it; then null. The system frees the lock when a process dies. */
+export async function alone<T>(folder: string, work: () => Promise<T>): Promise<T | null> {
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const lock = new Database(path.join(folder, 'lock.db'), { timeout: 0 });
+  try {
+    lock.exec('BEGIN EXCLUSIVE');
+  } catch (error) {
+    lock.close();
+    if ((error as { code?: string }).code === 'SQLITE_BUSY') return null;
+    throw error;
+  }
+  try {
+    return await work();
+  } finally {
+    lock.close();
+  }
+}
+
 /** One run: judges the conversations that are over, oldest first, as far as the money goes. */
 export async function runConversationJob(dependencies: JobDependencies): Promise<JobOutcome> {
+  const outcome = await alone(dependencies.folder, async () => {
+    const result = await run(dependencies);
+    write(path.join(dependencies.folder, 'last-run'), { at: dependencies.now().toISOString(), stopped: result.stopped, errors: result.errors });
+    return result;
+  });
+  return outcome ?? { judged: 0, saved: 0, review: 0, waiting: 0, setAside: 0, stopped: 'another run is still going', errors: [] };
+}
+
+async function run(dependencies: JobDependencies): Promise<JobOutcome> {
   const { folder, now } = dependencies;
-  const outcome: JobOutcome = { judged: 0, saved: 0, review: 0, waiting: 0, stopped: null, errors: [] };
+  const outcome: JobOutcome = { judged: 0, saved: 0, review: 0, waiting: 0, setAside: 0, stopped: null, errors: [] };
   const waitingFolder = path.join(folder, 'waiting');
   if (isOff(folder)) return { ...outcome, stopped: 'switched off', waiting: readAll(waitingFolder).length };
   const judged = readAll<Judged>(path.join(folder, 'judged'));
@@ -205,7 +243,7 @@ export async function runConversationJob(dependencies: JobDependencies): Promise
   });
   for (const conversation of conversationsOf(waiting).filter((item) => isOver(item, now()))) {
     if (isOff(folder)) { outcome.stopped = 'switched off'; break; }
-    if (failedRuns(folder, conversation.key) >= MAX_FAILED_RUNS) continue;
+    if (failedRuns(folder, conversation.key) >= MAX_FAILED_RUNS) { outcome.setAside += 1; continue; }
     let spent: number, left: number;
     try {
       spent = spentToday(folder, now());
@@ -229,6 +267,7 @@ export async function runConversationJob(dependencies: JobDependencies): Promise
       outcome.saved += await saveFacts(item, dependencies);
     } catch (error) {
       if (error instanceof OutOfMoney) { outcome.stopped = 'the daily limit is reached'; break; }
+      if (error instanceof ServiceDown) { outcome.stopped = 'OpenRouter is not answering'; outcome.errors.push(error.message); break; }
       if (!judged.some((item) => item.key === conversation.key)) {
         write(path.join(folder, 'failed', `${conversation.key}.json`), failedRuns(folder, conversation.key) + 1);
       }
