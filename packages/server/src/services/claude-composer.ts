@@ -12,7 +12,9 @@ const RULE = /^\s*─{3,}/u;
 const BOX_PROMPT = /^❯(?:\u00a0|$)/u;
 /** `✻ Brewing…` or `· Brewing… (2m 6s · …)`; a finished turn reads `✻ Brewed for 9s · done`. */
 const SPINNER = /^[·✢✳✶✻✽*]\s+\S+…(?:\s|$)/u;
-const PASTE_CHIP = /\[Pasted text #\d+(?: \+\d+ lines?)?\]/;
+// A label at the edge of the window goes on in the next row. Read as one row only, it hid our own
+// text from us: on 2026-12-30 Eli and Nova each sat on an unsent mail for over ten minutes.
+const PASTE_CHIP = /\[Pasted\s+text\s+#\d+(?:\s+\+\d+\s+lines?)?\]/;
 
 export type ClaudeBoxState = 'empty' | 'ours' | 'other' | 'none';
 
