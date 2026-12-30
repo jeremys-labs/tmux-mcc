@@ -62,12 +62,14 @@ export interface JobDependencies {
 export interface JobOutcome { judged: number; saved: number; review: number; waiting: number; setAside: number; stopped: string | null; errors: string[] }
 
 class OutOfMoney extends Error {}
-/** The request failed for a reason that has nothing to do with the conversation. The run ends. */
-export class ServiceDown extends Error {}
-/** The service can't answer this conversation. That counts against it. `mayCost`: it may still be on the bill. */
-export class NoAnswer extends Error {
-  constructor(message: string, readonly mayCost: boolean) { super(message); }
+/** A request without a usable reply. `cost`: 0 when it is free, null when it may be on the bill but isn't known. */
+class Unanswered extends Error {
+  constructor(message: string, readonly cost: number | null) { super(message); }
 }
+/** The service failed, as far as one can tell. It can still be the fault of this one conversation. */
+export class ServiceDown extends Unanswered {}
+/** The service can't answer this conversation. That counts against it. */
+export class NoAnswer extends Unanswered {}
 
 const day = (date: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(date);
 export const minute = (seconds: number) => {
@@ -151,7 +153,7 @@ async function judge(conversation: Conversation, earlier: Judged[], dependencies
       // Written down at once: a crash later must not make the day look cheaper than it was.
       const book = (cost: number | null) => write(path.join(folder, 'spent', `${day(now())}.json`), spent + (cost ?? UNKNOWN_COST_USD));
       const { response, cost } = await dependencies.ask(model, question).catch((error: unknown) => {
-        if (error instanceof NoAnswer && error.mayCost) book(null);
+        if (error instanceof Unanswered) book(error.cost);
         throw error;
       });
       book(cost);
@@ -241,7 +243,21 @@ async function run(dependencies: JobDependencies): Promise<JobOutcome> {
     if (clean.text !== message.text || clean.before !== message.before) write(path.join(waitingFolder, `${message.id}.json`), clean);
     return clean;
   });
-  for (const conversation of conversationsOf(waiting).filter((item) => isOver(item, now()))) {
+  // Last time these got no reply. They go last, so that they can't keep the others from their turn.
+  const later = (key: string) => path.join(folder, 'later', `${key}.json`);
+  const over = conversationsOf(waiting).filter((item) => isOver(item, now()));
+  const isLate = (item: Conversation) => Number(fs.existsSync(later(item.key)));
+  over.sort((a, b) => isLate(a) - isLate(b));
+
+  const count = (key: string, error: unknown) => {
+    write(path.join(folder, 'failed', `${key}.json`), failedRuns(folder, key) + 1);
+    outcome.errors.push(`${key.slice(0, 8)}: ${String(error).slice(0, 200)}`);
+  };
+  // A failed request can be an outage or the fault of one conversation, for example a flagged text. If the
+  // conversation right before or after it got an answer, it was the conversation. Two in a row are an outage.
+  let suspect: { key: string; error: ServiceDown; answerBefore: boolean } | null = null;
+  let answerBefore = false;
+  for (const conversation of over) {
     if (isOff(folder)) { outcome.stopped = 'switched off'; break; }
     if (failedRuns(folder, conversation.key) >= MAX_FAILED_RUNS) { outcome.setAside += 1; continue; }
     let spent: number, left: number;
@@ -256,8 +272,21 @@ async function run(dependencies: JobDependencies): Promise<JobOutcome> {
     }
     if (spent >= DAILY_LIMIT_USD) { outcome.stopped = 'the daily limit is reached'; break; }
     if (left < KEY_FLOOR_USD) { outcome.stopped = `less than ${KEY_FLOOR_USD} dollars left on the key`; break; }
+    let answered = false;
+    const settleSuspect = () => {
+      if (suspect && answered) { count(suspect.key, suspect.error); suspect = null; }
+    };
     try {
-      const plan = await judge(conversation, judged, dependencies);
+      const plan = await judge(conversation, judged, {
+        ...dependencies,
+        ask: async (...question) => {
+          const answer = await dependencies.ask(...question);
+          answered = true;
+          return answer;
+        },
+      });
+      settleSuspect();
+      fs.rmSync(later(conversation.key), { force: true });
       const item: Judged = { key: conversation.key, owner: conversation.messages[0].owner, judgedAt: now().toISOString(), messages: conversation.messages, plan, ids: [] };
       write(path.join(folder, 'judged', `${item.key}.json`), item);
       judged.push(item);
@@ -266,13 +295,25 @@ async function run(dependencies: JobDependencies): Promise<JobOutcome> {
       outcome.review += plan.review.length;
       outcome.saved += await saveFacts(item, dependencies);
     } catch (error) {
-      if (error instanceof OutOfMoney) { outcome.stopped = 'the daily limit is reached'; break; }
-      if (error instanceof ServiceDown) { outcome.stopped = 'OpenRouter is not answering'; outcome.errors.push(error.message); break; }
-      if (!judged.some((item) => item.key === conversation.key)) {
-        write(path.join(folder, 'failed', `${conversation.key}.json`), failedRuns(folder, conversation.key) + 1);
+      if (error instanceof OutOfMoney) { settleSuspect(); outcome.stopped = 'the daily limit is reached'; break; }
+      if (judged.some((item) => item.key === conversation.key)) {
+        outcome.errors.push(`saving: ${String(error).slice(0, 200)}`);
+      } else {
+        // A refusal is a reply too: the service is there.
+        if (error instanceof NoAnswer && error.cost === 0) answered = true;
+        settleSuspect();
+        if (error instanceof ServiceDown || suspect) write(later(conversation.key), true);
+        if (suspect) { suspect.answerBefore = false; break; }
+        if (error instanceof ServiceDown) suspect = { key: conversation.key, error, answerBefore };
+        else count(conversation.key, error);
       }
-      outcome.errors.push(`${conversation.key.slice(0, 8)}: ${String(error).slice(0, 200)}`);
     }
+    answerBefore = answered;
+  }
+  if (suspect?.answerBefore) count(suspect.key, suspect.error);
+  else if (suspect) {
+    outcome.stopped ??= 'OpenRouter is not answering';
+    outcome.errors.push(suspect.error.message);
   }
   outcome.waiting = readAll(waitingFolder).length;
   return outcome;

@@ -202,10 +202,10 @@ it('an outage ends the run and is not held against any conversation', async () =
   leave(message('tea'), message('jazz', { channel: 'c2', at: noon + 1 }));
   const { ask, run } = setup();
   const answer = ask.getMockImplementation()!;
-  ask.mockImplementation(async () => { throw new ServiceDown('OpenRouter: 503'); });
+  ask.mockImplementation(async () => { throw new ServiceDown('OpenRouter: 503', 0); });
   for (let n = 1; n <= 4; n++) {
     expect(await run()).toMatchObject({ judged: 0, waiting: 2, setAside: 0, stopped: 'OpenRouter is not answering', errors: ['OpenRouter: 503'] });
-    expect(ask).toHaveBeenCalledTimes(n);
+    expect(ask).toHaveBeenCalledTimes(2 * n);
   }
   expect(spentToday(folder, NOW)).toBe(0);
   expect(dailyReport(folder, [], NOW).body).toContain('OpenRouter is not answering; OpenRouter: 503');
@@ -213,10 +213,73 @@ it('an outage ends the run and is not held against any conversation', async () =
   expect(await run()).toMatchObject({ judged: 2, waiting: 0 });
 });
 
+/** Flags every question that contains one of these words, like a moderation filter. */
+function flag(ask: ReturnType<typeof setup>['ask'], ...words: string[]) {
+  const answer = ask.getMockImplementation()!;
+  ask.mockImplementation(async (model, question) => {
+    if (words.some((word) => question[1].content.includes(word))) throw new ServiceDown('OpenRouter: 403', 0);
+    return answer(model, question);
+  });
+}
+
+it('a flagged conversation does not hold up the others, and is set aside after three runs', async () => {
+  leave(message('bad'), message('good1', { channel: 'c2', at: noon + 1 }));
+  const { ask, run } = setup();
+  flag(ask, 'I like bad');
+  expect(await run()).toMatchObject({ judged: 1, waiting: 1, setAside: 0, stopped: null, errors: ['bad: Error: OpenRouter: 403'] });
+  for (const id of ['good2', 'good3']) {
+    leave(message(id, { channel: id, at: noon + 2 }));
+    expect(await run()).toMatchObject({ judged: 1, waiting: 1, stopped: null });
+  }
+  ask.mockClear();
+  expect(await run()).toMatchObject({ judged: 0, setAside: 1 });
+  expect(ask).not.toHaveBeenCalled();
+});
+
+it('two flagged conversations at the front do not block the queue either', async () => {
+  leave(message('bad1'), message('bad2', { channel: 'c2', at: noon + 1 }), message('good', { channel: 'c3', at: noon + 2 }));
+  const { ask, run } = setup();
+  flag(ask, 'I like bad');
+  expect(await run()).toMatchObject({ judged: 0, stopped: 'OpenRouter is not answering' });
+  expect(await run()).toMatchObject({ judged: 1, waiting: 2 });
+});
+
+it('a conversation that fails while it waits alone is not counted', async () => {
+  leave(message('bad'));
+  const { ask, run } = setup();
+  flag(ask, 'I like bad');
+  for (let n = 0; n < 4; n++) expect(await run()).toMatchObject({ setAside: 0, stopped: 'OpenRouter is not answering' });
+});
+
+it('an outage in the middle of a run counts against nobody', async () => {
+  leave(message('good'), message('tea', { channel: 'c2', at: noon + 1 }), message('jazz', { channel: 'c3', at: noon + 2 }));
+  const { ask, run } = setup();
+  flag(ask, 'I like tea', 'I like jazz');
+  expect(await run()).toMatchObject({ judged: 1, stopped: 'OpenRouter is not answering' });
+  expect(fs.existsSync(path.join(folder, 'failed'))).toBe(false);
+});
+
+it('a timeout right after an outage counts against nobody, but is booked', async () => {
+  leave(message('tea'), message('jazz', { channel: 'c2', at: noon + 1 }));
+  const { ask, run } = setup();
+  ask.mockRejectedValueOnce(new ServiceDown('OpenRouter: 503', 0)).mockRejectedValueOnce(new NoAnswer('too long', null));
+  expect(await run()).toMatchObject({ judged: 0, stopped: 'OpenRouter is not answering' });
+  expect(fs.existsSync(path.join(folder, 'failed'))).toBe(false);
+  expect(spentToday(folder, NOW)).toBeCloseTo(0.05);
+});
+
+it('a reply that broke off is booked', async () => {
+  leave(message('tea'));
+  const { ask, run } = setup();
+  ask.mockRejectedValueOnce(new ServiceDown('terminated', null));
+  expect(await run()).toMatchObject({ judged: 0, stopped: 'OpenRouter is not answering' });
+  expect(spentToday(folder, NOW)).toBeCloseTo(0.05);
+});
+
 it('a timeout counts against the conversation and is booked, a refused question only counts', async () => {
   leave(message('tea'));
   const { ask, run } = setup();
-  ask.mockRejectedValueOnce(new NoAnswer('too long', true)).mockRejectedValueOnce(new NoAnswer('too long', true)).mockRejectedValueOnce(new NoAnswer('refused', false));
+  ask.mockRejectedValueOnce(new NoAnswer('too long', null)).mockRejectedValueOnce(new NoAnswer('too long', null)).mockRejectedValueOnce(new NoAnswer('refused', 0));
   await run();
   expect(spentToday(folder, NOW)).toBeCloseTo(0.05);
   await run(); await run();

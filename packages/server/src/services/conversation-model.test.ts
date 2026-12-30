@@ -24,12 +24,22 @@ it.each([400, 413, 422])('%i is about this conversation, and free', async (statu
   answer(status);
   const error = await ask();
   expect(error).toBeInstanceOf(NoAnswer);
-  expect(error).toMatchObject({ mayCost: false });
+  expect(error).toMatchObject({ cost: 0 });
 });
 
 it('a lost connection is an outage', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('fetch failed'); }));
-  expect(await ask()).toBeInstanceOf(ServiceDown);
+  const error = await ask();
+  expect(error).toBeInstanceOf(ServiceDown);
+  expect(error).toMatchObject({ cost: 0 });
+});
+
+it('a reply that breaks off is an outage that may cost', async () => {
+  const body = new ReadableStream({ start(stream) { stream.enqueue(new TextEncoder().encode('{"choices":')); stream.error(new TypeError('terminated')); } });
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { status: 200 })));
+  const error = await ask();
+  expect(error).toBeInstanceOf(ServiceDown);
+  expect(error).toMatchObject({ cost: null });
 });
 
 it('a timeout is about this conversation and may cost', async () => {
@@ -38,5 +48,5 @@ it('a timeout is about this conversation and may cost', async () => {
   })));
   const error = await ask(20);
   expect(error).toBeInstanceOf(NoAnswer);
-  expect(error).toMatchObject({ mayCost: true });
+  expect(error).toMatchObject({ cost: null });
 });
