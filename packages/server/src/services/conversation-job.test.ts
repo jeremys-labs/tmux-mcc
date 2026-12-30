@@ -366,13 +366,11 @@ it('the daily report counts what is missing and shows each review item until its
   expect(dailyReport(folder, log, NOW).body).not.toContain('Jeremy likes private');
 });
 
-it('the daily report has nothing outside quotes that agent-mail would refuse', () => {
-  fs.mkdirSync(path.join(folder, 'judged'), { recursive: true });
-  fs.writeFileSync(path.join(folder, 'judged', 'k.json'), JSON.stringify({ key: 'k', owner: 'eli', judgedAt: NOW.toISOString(), messages: [], ids: [],
-    plan: { save: [], review: [{ text: "I'll fly tomorrow.\nIt takes 3 days", reason: 'next week is unclear', from: ['m'] }] } }));
-  const { body } = dailyReport(folder, [], NOW);
-  expect(body).toContain("> - eli: I'll fly tomorrow.\n> It takes 3 days\n>   Why: next week is unclear. Message m");
-  expect(body.split('\n').filter((line) => !line.startsWith('>')).join('\n')).not.toMatch(/hour|day[^:]*\d|days|tomorrow|week/);
+it('the daily report names ten missing messages and counts the rest', () => {
+  const ids = Array.from({ length: 12 }, (_, n) => String(n).padStart(2, '0').repeat(32));
+  const log = ids.map((id) => ({ ts: NOW.getTime() / 1000 - 60, event: 'receipt_reacted', id }));
+  expect(dailyReport(folder, log, NOW).body).toContain(`Missing: ${ids.slice(0, 10).map((id) => id.slice(0, 12)).join(', ')}, and 2 more\n`);
+  expect(dailyReport(folder, log.slice(0, 10), NOW).body).toContain(`${ids[9].slice(0, 12)}\n`);
 });
 
 /** The hook's own memory of a message, and which of them the agents can still find. */

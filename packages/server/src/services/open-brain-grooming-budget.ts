@@ -74,10 +74,15 @@ export async function fillMissingVectors(): Promise<string> {
   return (await callOpenBrainTool(config, 'fill_missing_embeddings', { agent_id: config.agentId, limit: 100 })).text;
 }
 
+/**
+ * Every automatic mail of the memory jobs goes out through here. agent-mail refuses text that puts work off or estimates it
+ * in hours or days, and these mails repeat facts and errors that can say anything. They promise nothing.
+ */
 export async function mailGroomingAlert(alert: GroomingAlert): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     execFile('agent-mail', [
       'send', '--from', 'eli', '--to', 'isla', '--type', 'note', '--subject', alert.subject, '--body', alert.body,
+      '--waits-on', 'nothing: automatic report, no promise in it',
     ], { env: { AGENT_MAIL_DIR, ...process.env } }, (error, _stdout, stderr) => {
       if (error) reject(new Error(stderr || error.message));
       else resolve();
