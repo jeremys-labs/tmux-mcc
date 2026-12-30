@@ -1,5 +1,7 @@
 import { readDigestState, resolveDigestChannelId, resolveLastDecisionDigestPath, sendDiscordDigest, writeDigestState, writeLastDecisionDigest } from './services/open-brain-grooming-digest.js';
 import { fillMissingVectors, mailGroomingAlert, readOpenRouterBudget, runBudgetedGrooming } from './services/open-brain-grooming-budget.js';
+import { callOpenBrainTool, memoryIdOf, resolveOpenBrainRuntimeConfig } from './services/open-brain-runtime.js';
+import { resendUnsaved } from './services/unsaved-memories.js';
 import { appendOpenBrainMeasurements, buildOpenBrainGroomingMeasurements } from './services/open-brain-measurements.js';
 import {
   buildPendingReviewDigest,
@@ -18,6 +20,12 @@ function readArg(name: string): string | undefined {
   const index = process.argv.indexOf(name);
   if (index === -1) return undefined;
   return process.argv[index + 1];
+}
+
+async function saveAgain(args: Record<string, unknown>): Promise<string | undefined> {
+  const config = resolveOpenBrainRuntimeConfig(String(args.agent_id));
+  if (!config) throw new Error(`no memory access for ${args.agent_id}`);
+  return memoryIdOf((await callOpenBrainTool(config, 'capture_agent_memory', args, { attemptTimeoutMs: 20_000 })).text);
 }
 
 async function main(): Promise<void> {
@@ -97,6 +105,13 @@ async function main(): Promise<void> {
   if (dryRun) {
     process.stdout.write(`${(await groom()).digest}\n`);
     return;
+  }
+
+  try {
+    process.stdout.write(`Memories saved late: ${JSON.stringify(await resendUnsaved(saveAgain, mailGroomingAlert))}\n`);
+  } catch (error) {
+    process.exitCode = 1;
+    process.stderr.write(`Saving late failed: ${String(error)}\n`);
   }
 
   const outcome = await runBudgetedGrooming(readDigestState(), generatedAtIso, {
