@@ -4,6 +4,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { writeCopy, type SavedCopy } from './conversation-folder.js';
 import { conversationsOf, NoAnswer, runConversationJob, ServiceDown, spentToday, switchJob, type WaitingMessage } from './conversation-job.js';
 import { dailyReport, listSaved, removeSaved } from './conversation-report.js';
 
@@ -30,8 +31,9 @@ function setup(options: { cost?: number | null; keyLeft?: number | Error } = {})
   });
   const save = vi.fn(async (owner: string, fact: { content: string; sourceRef: string }) => { saved.push({ owner, ...fact }); return `id-${fact.sourceRef.split(':')[2]}`; });
   const keyLeft = vi.fn(async () => { if (options.keyLeft instanceof Error) throw options.keyLeft; return options.keyLeft ?? 9; });
-  const run = (now = NOW) => runConversationJob({ folder, now: () => now, agentNames: ['Eli'], keyLeft, ask, save });
-  return { saved, ask, save, keyLeft, run };
+  const setCopy = vi.fn(async (_agent: string, _memory: string, _hidden: boolean) => undefined);
+  const run = (now = NOW) => runConversationJob({ folder, now: () => now, agentNames: ['Eli'], keyLeft, ask, save, setCopy });
+  return { saved, ask, save, keyLeft, setCopy, run };
 }
 
 it('every saved fact carries the ids of the messages it rests on', async () => {
@@ -149,11 +151,11 @@ it('lists each saved fact with its messages, and takes back one or all', async (
   expect(list).toContain('- to decide: Jeremy likes private');
   expect(listSaved(folder, '2027-01-01')).toContain('0 conversations');
 
-  const reject = vi.fn(async () => undefined);
-  expect(await removeSaved(folder, 'id-tea', reject)).toBe(1);
+  const reject = vi.fn(async () => undefined), setCopy = async () => undefined;
+  expect(await removeSaved(folder, 'id-tea', reject, setCopy)).toMatchObject({ removed: 1 });
   expect(listSaved(folder)).toContain('- REMOVED: Jeremy likes tea');
-  expect(await removeSaved(folder, 'all', reject)).toBe(1);
-  expect(await removeSaved(folder, 'all', reject)).toBe(0);
+  expect(await removeSaved(folder, 'all', reject, setCopy)).toMatchObject({ removed: 1 });
+  expect(await removeSaved(folder, 'all', reject, setCopy)).toMatchObject({ removed: 0 });
   expect(reject.mock.calls).toEqual([['eli', 'id-tea'], ['nova', 'id-jazz']]);
 });
 
@@ -362,4 +364,138 @@ it('the daily report counts what is missing and shows each review item until its
   expect(dailyReport(folder, log, NOW).body).toContain('Jeremy likes private');
   report.done();
   expect(dailyReport(folder, log, NOW).body).not.toContain('Jeremy likes private');
+});
+
+/** The hook's own memory of a message, and which of them the agents can still find. */
+const copyOf = (id: string, agent = 'eli') => writeCopy(folder, { message: id, agent, memory: `copy-${id}-${agent}` });
+const active = () => fs.readdirSync(path.join(folder, 'copies'))
+  .map((name) => JSON.parse(fs.readFileSync(path.join(folder, 'copies', name), 'utf8')) as SavedCopy)
+  .filter((copy) => !copy.hidden).map((copy) => copy.memory).sort();
+const nothingIn = (id: string) => async (_model: string, question: { content: string }[]) => {
+  const { messages, notes } = JSON.parse(question[1].content);
+  return { cost: 0.001, response: complete(notes
+    ? { checks: notes.map((note: { n: number }) => ({ fact: note.n, right: true, text: null, why: null })) }
+    : { facts: messages.filter((item: { text: string }) => !item.text.includes(id)).map((item: { n: number; text: string }) => ({ text: item.text, from: [item.n], topic: 't', understood: true, lasting: true, anothers_wish: false, sensitive: false })) }) };
+};
+
+it('hides the copies of judged messages, but not of one behind a fact to decide', async () => {
+  leave(message('tea'), message('private', { at: noon + 1 }), message('new', { channel: 'c2', at: NOW.getTime() / 1000 - 60 }));
+  ['tea', 'private', 'new', 'unknown'].forEach((id) => copyOf(id));
+  copyOf('tea', 'nova');
+  const { setCopy, run } = setup();
+  expect(await run()).toMatchObject({ judged: 1, review: 1, errors: [] });
+  // Nova got the same message, but the fact is only in Eli's memory.
+  expect(active()).toEqual(['copy-new-eli', 'copy-private-eli', 'copy-tea-nova', 'copy-unknown-eli']);
+  await run();
+  expect(setCopy.mock.calls).toEqual([['eli', 'copy-tea-eli', true]]);
+});
+
+it('hides the copy of a message that held nothing worth keeping', async () => {
+  leave(message('hello'));
+  copyOf('hello');
+  const { ask, run } = setup();
+  ask.mockImplementation(nothingIn('hello'));
+  expect(await run()).toMatchObject({ judged: 1, saved: 0 });
+  expect(active()).toEqual([]);
+});
+
+it('keeps every copy of a conversation until all its facts are saved', async () => {
+  leave(message('tea'), message('jazz', { at: noon + 60 }), message('rain', { channel: 'c2', at: noon + 61 }));
+  ['tea', 'jazz', 'rain'].forEach((id) => copyOf(id));
+  const { save, run } = setup();
+  save.mockResolvedValueOnce('id-tea').mockRejectedValueOnce(new Error('memory is down'));
+  await run();
+  expect(active()).toEqual(['copy-jazz-eli', 'copy-tea-eli']);
+  await run();
+  expect(active()).toEqual([]);
+});
+
+it('a copy that cannot be hidden is tried again and holds up nothing', async () => {
+  leave(message('tea'), message('jazz', { channel: 'c2', at: noon + 1 }));
+  ['tea', 'jazz'].forEach((id) => copyOf(id));
+  const { setCopy, run } = setup();
+  setCopy.mockImplementation(async (_agent, memory) => { if (memory === 'copy-jazz-eli') throw new Error('memory is down'); });
+  const first = await run();
+  expect(first).toMatchObject({ judged: 2, saved: 2, waiting: 0 });
+  expect(first.errors).toEqual([expect.stringContaining('copy-jazz-eli')]);
+  expect(active()).toEqual(['copy-jazz-eli']);
+  leave(message('rain', { channel: 'c3', at: noon + 2 }));
+  expect(await run()).toMatchObject({ judged: 1, saved: 1 });
+  setCopy.mockImplementation(async () => undefined);
+  expect((await run()).errors).toEqual([]);
+  expect(active()).toEqual([]);
+});
+
+it('an unreadable note holds up nothing', async () => {
+  leave(message('tea'));
+  copyOf('tea');
+  fs.writeFileSync(path.join(folder, 'copies', 'broken.json'), '{');
+  const outcome = await setup().run();
+  expect(outcome).toMatchObject({ judged: 1, saved: 1 });
+  expect(outcome.errors).toHaveLength(1);
+});
+
+it('hides a copy that was noted late, or saved a second time', async () => {
+  leave(message('tea'));
+  const { run } = setup();
+  await run();
+  for (let n = 0; n < 2; n++) {
+    copyOf('tea');
+    await run();
+    expect(active()).toEqual([]);
+  }
+});
+
+it('switched off it hides nothing, also when that happens during a run', async () => {
+  leave(message('tea'));
+  copyOf('tea');
+  const { ask, run } = setup();
+  const answer = ask.getMockImplementation()!;
+  ask.mockImplementation(async (model, question) => { switchJob(folder, false); return answer(model, question); });
+  expect(await run()).toMatchObject({ judged: 1 });
+  await run();
+  expect(active()).toEqual(['copy-tea-eli']);
+  switchJob(folder, true);
+  await run();
+  expect(active()).toEqual([]);
+});
+
+it('taking back one fact brings back the copies of its messages, and they stay', async () => {
+  leave(message('tea'), message('jazz', { at: noon + 60 }));
+  ['tea', 'jazz'].forEach((id) => copyOf(id));
+  const { setCopy, run } = setup();
+  await run();
+  expect(await removeSaved(folder, 'id-tea', async () => undefined, setCopy)).toEqual({ removed: 1, broughtBack: 1, errors: [] });
+  expect(setCopy).toHaveBeenLastCalledWith('eli', 'copy-tea-eli', false);
+  await run();
+  expect(active()).toEqual(['copy-tea-eli']);
+});
+
+it('taking back everything brings back every copy, also of messages without a fact', async () => {
+  leave(message('tea'), message('hello', { at: noon + 60 }), message('hello2', { channel: 'c2' }));
+  ['tea', 'hello', 'hello2'].forEach((id) => copyOf(id));
+  const { ask, setCopy, run } = setup();
+  ask.mockImplementation(nothingIn('hello'));
+  await run();
+  expect(active()).toEqual([]);
+  switchJob(folder, false);
+  copyOf('hello');
+  expect(await removeSaved(folder, 'all', async () => undefined, setCopy)).toEqual({ removed: 1, broughtBack: 2, errors: [] });
+  switchJob(folder, true);
+  await run();
+  expect(active()).toHaveLength(3);
+});
+
+it('taking back goes on after a failure, and repeating it finishes the rest', async () => {
+  leave(message('tea'), message('jazz', { at: noon + 60 }));
+  ['tea', 'jazz'].forEach((id) => copyOf(id));
+  const { setCopy, run } = setup();
+  await run();
+  const reject = vi.fn(async () => undefined).mockRejectedValueOnce(new Error('memory is down'));
+  setCopy.mockRejectedValueOnce(new Error('memory is down'));
+  const first = await removeSaved(folder, 'all', reject, setCopy);
+  expect(first).toMatchObject({ removed: 1, broughtBack: 1 });
+  expect(first.errors).toHaveLength(2);
+  expect(await removeSaved(folder, 'all', reject, setCopy)).toEqual({ removed: 1, broughtBack: 1, errors: [] });
+  expect(active()).toHaveLength(2);
 });
