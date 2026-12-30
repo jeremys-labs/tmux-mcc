@@ -29,6 +29,8 @@ export interface BuildAnswerContextInput {
   project?: string | null;
   freshSessionFirstTurn?: boolean;
   openBrainConfig?: OpenBrainRuntimeConfig | null;
+  /** For a message that is delivered again: holds what the first memory search found. Everything else is built anew. */
+  foundMemory?: { text?: string };
   agentsRoot?: string;
   now?: Date;
 }
@@ -1049,9 +1051,10 @@ export async function buildAnswerContext(input: BuildAnswerContextInput): Promis
     readScheduledDiscordOutbox(input.agentKey, chatId, now, input.referencedMessageId),
   );
   const [memoryText, domainContexts] = await Promise.all([
-    searchAnswerMemory(input),
+    input.foundMemory?.text ?? searchAnswerMemory(input),
     buildDomainContexts(input.agentKey, input.text, agentsRoot, now),
   ]);
+  if (input.foundMemory && !memoryText.includes(MEMORY_UNAVAILABLE_MARKER)) input.foundMemory.text = memoryText;
   const skillsContext = buildSkillsContext(input.agentKey, agentsRoot, input.text);
   const extraDomains: DomainContext[] = [
     ...(scheduledDiscordOutbox ? [{ domain: 'scheduled_discord_outbox', content: scheduledDiscordOutbox }] : []),

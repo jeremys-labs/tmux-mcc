@@ -4,7 +4,7 @@ import path from 'path';
 import { noteCopy, readAll, write } from './conversation-folder.js';
 import { redactString } from './open-brain-hook-helpers.js';
 
-/** A memory OB1 didn't take. The hourly OB1 job sends it again. */
+/** A memory on its way to OB1. Whatever OB1 hasn't taken after two minutes, the hourly OB1 job sends again. */
 interface Unsaved { args: Record<string, unknown>; since: string; error: string; tries: number; told?: boolean }
 
 const folder = (): string => process.env.UNSAVED_MEMORIES_DIR ?? '/Volumes/Repo-Drive/agent_docs/ops/ob1-local/unsaved';
@@ -12,15 +12,25 @@ const MAX_PER_RUN = 60;
 /** Two in a row mean that OB1 is in trouble. More calls would only make that worse. */
 const MAX_FAILURES_IN_A_ROW = 2;
 const TRIES_BEFORE_ALERT = 3;
+/** Longer than a save can take, so that one still running is neither sent twice nor counted as a failed try. */
+const STILL_RUNNING_MS = 2 * 60_000;
 
+/** The save failed, but the memory is kept: the hourly job saves it. */
+export class KeptForLater extends Error {}
+
+const contentOf = (args: Record<string, unknown>) => redactString(String(args.content));
 const fileOf = (args: Record<string, unknown>) =>
-  path.join(folder(), `${crypto.createHash('sha256').update(`${args.agent_id}\n${args.content}`).digest('hex').slice(0, 32)}.json`);
+  path.join(folder(), `${crypto.createHash('sha256').update(`${args.agent_id}\n${contentOf(args)}`).digest('hex').slice(0, 32)}.json`);
 
-/** Called when a save failed. Saving a text twice gives one memory, so it doesn't matter if OB1 took it after all. */
-export function keepUnsaved(args: Record<string, unknown>, error: unknown): void {
-  const kept = { ...args, content: redactString(String(args.content)) };
-  if (fs.existsSync(fileOf(kept))) return;
-  write(fileOf(kept), { args: kept, since: new Date().toISOString(), error: String(error).slice(0, 200), tries: 0 } satisfies Unsaved);
+/** Called before a save, so that nothing is lost if the process dies meanwhile. Saving a text twice gives one memory. */
+export function keepUntilSaved(args: Record<string, unknown>): void {
+  if (fs.existsSync(fileOf(args))) return;
+  write(fileOf(args), { args: { ...args, content: contentOf(args) }, since: new Date().toISOString(), error: 'no answer', tries: 0 } satisfies Unsaved);
+}
+
+/** Called once OB1 has taken it. */
+export function forgetSaved(args: Record<string, unknown>): void {
+  fs.rmSync(fileOf(args), { force: true });
 }
 
 export interface ResendOutcome { saved: number; waiting: number; stopped: boolean }
@@ -30,13 +40,13 @@ export async function resendUnsaved(
   save: (args: Record<string, unknown>) => Promise<string | undefined>,
   sendAlert: (alert: { subject: string; body: string }) => Promise<void>,
 ): Promise<ResendOutcome> {
-  const all = readAll<Unsaved>(folder()).sort((a, b) => a.tries - b.tries || a.since.localeCompare(b.since));
+  const all = readAll<Unsaved>(folder()).filter((item) => Date.now() - Date.parse(item.since) >= STILL_RUNNING_MS).sort((a, b) => a.tries - b.tries || a.since.localeCompare(b.since));
   let saved = 0, failures = 0;
   for (const item of all.slice(0, MAX_PER_RUN)) {
     if (failures >= MAX_FAILURES_IN_A_ROW) break;
     try {
       const id = await save(item.args);
-      fs.rmSync(fileOf(item.args), { force: true });
+      forgetSaved(item.args);
       saved += 1;
       failures = 0;
       noteCopy(String(item.args.source_ref), String(item.args.agent_id), id);
