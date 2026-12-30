@@ -68,6 +68,59 @@ describe('whose text is in the box', () => {
     expect(state(screen([box(folded)]), prompt)).toBe('ours');
   });
 
+  const signature = 'a1b2c3d4'.repeat(10);
+  // The two boxes that stuck on 2026-12-30, row by row, with other words in them.
+  const folds = {
+    'a box full of folded blocks': {
+      rows: [
+        box('[Pasted text #4 +24 lines][Pasted text #5 +15 lines][Pasted text #6 +16'),
+        '  lines][Pasted text #7 +17 lines][Pasted text #8 +20 lines][Pasted text #9',
+        '  +18 lines][Pasted text #10 +18 lines] has the last words.',
+        '  4. Which other rows should be in here?',
+      ],
+      prompt: `${rows.join('\n')} has the last words.\n4. Which other rows should be in here?\n`,
+      top: rule,
+    },
+    'a scrolled box with one folded block': {
+      rows: ['  "created_at": 1,', '    "kind": 9,[Pasted text #2 +22', '  lines]6f7f6a4a', '  a987c3d8"', '  }'],
+      prompt: `{ "id": 7, "created_at": 1,\n  "kind": 9,\n${rows.join('\n')}6f7f6a4aa987c3d8"\n}\n`,
+      top: `${G}─── ↑ 13 more ${'─'.repeat(60)}`,
+    },
+    'labels cut at every space': {
+      rows: [box('row 0 of a mail [Pasted'), '  text #1 +20 lines] row 30 of a mail [Pasted text', `  #2 +27 lines]${rows[59]}`],
+      prompt,
+      top: rule,
+    },
+    // Behind a long string without spaces, such as a signature, the row ends inside a word.
+    'a label cut inside a word': {
+      rows: [box(`{"sig":"${signature}[Pas`), '  ted text #1 +60 lines]tail end'],
+      prompt: `{"sig":"${signature}${prompt}tail end`,
+      top: rule,
+    },
+    'a label cut inside its number': {
+      rows: [box(`{"sig":"${signature}[Pasted text #1`), '  2 +60 lines]tail end'],
+      prompt: `{"sig":"${signature}${prompt}tail end`,
+      top: rule,
+    },
+  };
+
+  it.each(Object.entries(folds))('recognizes our prompt when a label wraps: %s', (_name, fold) => {
+    expect(state(screen([...fold.rows, ''], { top: fold.top }), fold.prompt)).toBe('ours');
+  });
+
+  it.each(Object.entries(folds))('leaves it alone when a person typed behind it: %s', (_name, fold) => {
+    const last = fold.rows.length - 1;
+    const typed = (text: string) => fold.rows.map((row, i) => (i === last ? row + text : row));
+    expect(state(screen(typed('x'), { top: fold.top }), fold.prompt)).toBe('other');
+    expect(state(screen([...fold.rows, '  please wait'], { top: fold.top }), fold.prompt)).toBe('other');
+  });
+
+  it('leaves a wrapped label alone when a person typed straight behind it', () => {
+    const wrapped = [box('row 0 of a mail [Pasted text #1 +59'), '  lines]'];
+    expect(state(screen(wrapped), prompt)).toBe('ours');
+    expect(state(screen([wrapped[0], '  lines] please wait']), prompt)).toBe('other');
+  });
+
   it.each([
     ['one letter after our text', '[Agent Mail] hello therex'],
     ['one letter before it', 'x[Agent Mail] hello there'],

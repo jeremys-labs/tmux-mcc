@@ -12,7 +12,9 @@ const RULE = /^\s*─{3,}/u;
 const BOX_PROMPT = /^❯(?:\u00a0|$)/u;
 /** `✻ Brewing…` or `· Brewing… (2m 6s · …)`; a finished turn reads `✻ Brewed for 9s · done`. */
 const SPINNER = /^[·✢✳✶✻✽*]\s+\S+…(?:\s|$)/u;
-const PASTE_CHIP = /\[Pasted text #\d+(?: \+\d+ lines?)?\]/;
+// Matched without whitespace: a label at the edge of the window goes on in the next row, cut anywhere.
+// Read as one row it hid our own text: on 2026-12-30 Eli and Nova sat on an unsent mail for ten minutes.
+const PASTE_CHIP = /\[Pastedtext#\d+(?:\+\d+lines?)?\]/;
 
 export type ClaudeBoxState = 'empty' | 'ours' | 'other' | 'none';
 
@@ -79,7 +81,7 @@ function squash(text: string): string {
  */
 function holdsExactly(screen: ClaudeScreen, prompt: string): boolean {
   const wanted = squash(prompt);
-  const parts = (screen.box ?? '').split(PASTE_CHIP).map(squash);
+  const parts = squash(screen.box ?? '').split(PASTE_CHIP);
   if (wanted === '' || parts.every((part) => part === '')) return false;
   let from = 0;
   for (let i = 0; i < parts.length; i += 1) {
