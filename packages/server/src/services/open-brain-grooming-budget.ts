@@ -47,12 +47,16 @@ export interface BudgetedGroomingDependencies {
   sendAlert: (alert: GroomingAlert) => Promise<void>;
 }
 
-export async function readOpenRouterBudget(): Promise<KeyBudget> {
+export function openRouterKey(): string {
   const env = fs.readFileSync(process.env.OPEN_BRAIN_ENV_PATH ?? DEFAULT_OPEN_BRAIN_ENV_PATH, 'utf8');
   const key = env.match(/^(?:export )?OPENROUTER_API_KEY=["']?([^"'\s]+)/m)?.[1];
   if (!key) throw new Error('OPENROUTER_API_KEY is missing from the Open Brain env file');
+  return key;
+}
+
+export async function readOpenRouterBudget(): Promise<KeyBudget> {
   const response = await fetch('https://openrouter.ai/api/v1/key', {
-    headers: { Authorization: `Bearer ${key}` },
+    headers: { Authorization: `Bearer ${openRouterKey()}` },
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) throw new Error(`OpenRouter key check failed: ${response.status}`);
