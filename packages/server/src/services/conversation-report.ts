@@ -5,6 +5,7 @@ import {
 } from './conversation-job.js';
 import { settleCopies, type SetCopy } from './conversation-copies.js';
 import { readAll, write } from './conversation-folder.js';
+import { quoted } from './quoted.js';
 
 /** What the subscribers logged about one of the person's messages. */
 export interface LogLine { ts: string | number; event: string; id?: string; channel?: string; reason?: string }
@@ -13,8 +14,7 @@ export interface LogLine { ts: string | number; event: string; id?: string; chan
 const RECEIVED = ['receipt_reacted', 'receipt_failed'];
 const RECORDED = 'conversation_recorded', LEFT_OUT = 'conversation_left_out', NOT_RECORDED = 'conversation_not_recorded';
 
-/** agent-mail refuses a mail that puts work off or estimates in hours or days, except in quoted text. */
-const quoted = (text: string) => text.replace(/^/gm, '> ');
+const SHOWN_MISSING = 10;
 
 /** The daily mail to Isla: whether every message arrived, what it cost, and what a person has to decide. */
 export function dailyReport(folder: string, log: LogLine[], now: Date): { subject: string; body: string; done: () => void } {
@@ -42,19 +42,21 @@ export function dailyReport(folder: string, log: LogLine[], now: Date): { subjec
 
   const lastRunFile = path.join(folder, 'last-run');
   const lastRun = fs.existsSync(lastRunFile) ? JSON.parse(fs.readFileSync(lastRunFile, 'utf8')) as { at: string; stopped: string | null; errors: string[] } : null;
+  const troubles = lastRun ? [lastRun.stopped, ...lastRun.errors].filter((text) => text !== null) : [];
   let spent: string;
   try { spent = (spentToday(folder, now) * 100).toFixed(1); } catch { spent = 'AN UNREADABLE AMOUNT, so the job stands still,'; }
 
   const body = [
     ...(isOff(folder) ? ['**The job is switched off.** Messages are still collected.', ''] : []),
     `**Messages since this time yesterday:** ${received.size} received, ${recorded.size} stored for review, ${leftOut.size} left out on purpose, ${lost.length} missing.`,
-    ...(lost.length ? [`Missing: ${lost.join(', ')}`] : []),
-    ...[...reasons].map(([reason, ids]) => `- ${ids.size}: ${reason}`),
+    ...(lost.length ? [`Missing: ${lost.slice(0, SHOWN_MISSING).map((id) => id.slice(0, 12)).join(', ')}${lost.length > SHOWN_MISSING ? `, and ${lost.length - SHOWN_MISSING} more` : ''}`] : []),
+    ...[...reasons].map(([reason, ids]) => quoted(`- ${ids.size}: ${reason}`)),
     '',
     `**Since the last report:** ${open.length} conversations read, ${open.reduce((sum, item) => sum + item.ids.length, 0)} facts saved, ${review.length} to decide.`,
     ...(unsaved ? [`**Not fully saved yet:** ${unsaved} conversations. The next run tries again.`] : []),
     `**Waiting:** ${waiting.length} messages${oldest}.`,
-    `**Last run:** ${lastRun ? `${minute(Date.parse(lastRun.at) / 1000)}, ${[lastRun.stopped ?? 'finished', ...lastRun.errors].join('; ')}` : 'NONE YET'}.`,
+    `**Last run:** ${lastRun ? `${minute(Date.parse(lastRun.at) / 1000)}, ${troubles.length ? 'stopped or had errors:' : 'finished.'}` : 'NONE YET.'}`,
+    ...troubles.map(quoted),
     `**Spent today:** ${spent} of ${DAILY_LIMIT_USD * 100} cents.`,
     ...(setAside.length ? [`**Failed ${MAX_FAILED_RUNS} times and set aside:** ${setAside.join(', ')}`] : []),
     ...(review.length ? ['', '**To decide:**', ...review] : []),

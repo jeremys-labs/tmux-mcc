@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { noteCopy, readAll, write } from './conversation-folder.js';
 import { redactString } from './open-brain-hook-helpers.js';
+import { quoted } from './quoted.js';
 
 /** A memory on its way to OB1. Whatever OB1 hasn't taken after two minutes, the hourly OB1 job sends again. */
 interface Unsaved { args: Record<string, unknown>; since: string; error: string; tries: number; told?: boolean }
@@ -64,7 +65,7 @@ export async function resendUnsaved(
       subject: `OB1: ${stuck.length} memories still not saved`,
       body: [
         `OB1 has refused these at least ${TRIES_BEFORE_ALERT} times. They are kept in ${folder()}, and every hourly run tries again. You get this mail once for each.`,
-        '', ...stuck.map((item) => `- ${item.args.agent_id}, ${item.args.source_ref}, since ${item.since}: ${item.error}`),
+        '', ...stuck.map((item) => quoted(`- ${item.args.agent_id}, ${item.args.source_ref}, since ${item.since}: ${item.error}`)),
       ].join('\n'),
     });
     for (const item of stuck) write(fileOf(item.args), { ...item, told: true });

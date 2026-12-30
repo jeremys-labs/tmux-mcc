@@ -3,6 +3,7 @@ import { execFile } from 'child_process';
 import { callOpenBrainTool, resolveOpenBrainGroomingConfig } from './open-brain-runtime.js';
 import type { GroomingDigestState } from './open-brain-grooming-digest.js';
 import type { GroomingScheduledResult } from './open-brain-grooming-schedule.js';
+import { quoted } from './quoted.js';
 
 const DEFAULT_OPEN_BRAIN_ENV_PATH = '/Volumes/Repo-Drive/src/open-brain/credentials/ob1.env';
 const AGENT_MAIL_DIR = '/Volumes/Repo-Drive/agents/SHARED/agent-mail';
@@ -172,13 +173,13 @@ export async function runBudgetedGrooming(
   if (sortingFailing) {
     await alertOnce('failing', 'yes', {
       subject: 'Memory sorter: three bad runs in a row',
-      body: `The hourly memory sorter has had ${cycles} bad runs in a row. Messages are still stored, but they are not being sorted.\n\nLast error: ${skipped ?? result?.retryQueue[0]?.lastError ?? 'see the job output'}`,
+      body: `The hourly memory sorter has had ${cycles} bad runs in a row. Messages are still stored, but they are not being sorted.\n\nLast error:\n${quoted(skipped ?? result?.retryQueue[0]?.lastError ?? 'see the job output')}`,
     });
   }
   if (vectorsFailing) {
     await alertOnce('vectors', 'yes', {
       subject: 'Memory: adding missing search vectors failed three runs in a row',
-      body: `Messages saved without a search vector have not been completed for ${vectorCycles} runs. They are stored, and word search finds them.\n\nLast result: ${vectors}`,
+      body: `Messages saved without a search vector have not been completed for ${vectorCycles} runs. They are stored, and word search finds them.\n\nLast result:\n${quoted(vectors)}`,
     });
   }
   if (budget?.limit && budget.remaining < budget.limit * LOW_BUDGET_SHARE) {

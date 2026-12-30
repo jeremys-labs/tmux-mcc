@@ -210,7 +210,7 @@ it('an outage ends the run and is not held against any conversation', async () =
     expect(ask).toHaveBeenCalledTimes(2 * n);
   }
   expect(spentToday(folder, NOW)).toBe(0);
-  expect(dailyReport(folder, [], NOW).body).toContain('OpenRouter is not answering; OpenRouter: 503');
+  expect(dailyReport(folder, [], NOW).body).toMatch(/stopped or had errors:\n> OpenRouter is not answering\n> OpenRouter: 503/);
   ask.mockImplementation(answer);
   expect(await run()).toMatchObject({ judged: 2, waiting: 0 });
 });
@@ -373,6 +373,13 @@ it('the daily report has nothing outside quotes that agent-mail would refuse', (
   const { body } = dailyReport(folder, [], NOW);
   expect(body).toContain("> - eli: I'll fly tomorrow.\n> It takes 3 days\n>   Why: next week is unclear. Message m");
   expect(body.split('\n').filter((line) => !line.startsWith('>')).join('\n')).not.toMatch(/hour|day[^:]*\d|days|tomorrow|week/);
+});
+
+it('the daily report names ten missing messages and counts the rest', () => {
+  const ids = Array.from({ length: 12 }, (_, n) => String(n).padStart(2, '0').repeat(32));
+  const log = ids.map((id) => ({ ts: NOW.getTime() / 1000 - 60, event: 'receipt_reacted', id }));
+  expect(dailyReport(folder, log, NOW).body).toContain(`Missing: ${ids.slice(0, 10).map((id) => id.slice(0, 12)).join(', ')}, and 2 more\n`);
+  expect(dailyReport(folder, log.slice(0, 10), NOW).body).toContain(`${ids[9].slice(0, 12)}\n`);
 });
 
 /** The hook's own memory of a message, and which of them the agents can still find. */
