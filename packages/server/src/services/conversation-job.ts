@@ -35,7 +35,17 @@ export interface WaitingMessage {
 
 interface Conversation { key: string; messages: WaitingMessage[] }
 /** What is known of a conversation once it has been judged. Written before the first fact is saved. */
-export interface Judged { key: string; owner: string; judgedAt: string; messages: WaitingMessage[]; plan: ConversationPlan; saved: number; reported?: boolean }
+export interface Judged {
+  key: string;
+  owner: string;
+  judgedAt: string;
+  messages: WaitingMessage[];
+  plan: ConversationPlan;
+  /** The memory of each saved fact, in the order of plan.save. */
+  ids: string[];
+  removed?: string[];
+  reported?: boolean;
+}
 
 export interface JobDependencies {
   folder: string;
@@ -44,7 +54,8 @@ export interface JobDependencies {
   keyLeft: () => Promise<number>;
   /** One paid question. `cost` is null when it isn't known. */
   ask: (model: string, messages: { role: string; content: string }[]) => Promise<{ response: unknown; cost: number | null }>;
-  save: (owner: string, fact: { content: string; sourceRef: string; channel: string }) => Promise<void>;
+  /** Gives back the id of the memory. Saving the same fact again gives the same id. */
+  save: (owner: string, fact: { content: string; sourceRef: string; channel: string }) => Promise<string>;
 }
 
 export interface JobOutcome { judged: number; saved: number; review: number; waiting: number; stopped: string | null; errors: string[] }
@@ -67,10 +78,21 @@ export function readAll<T>(folder: string): T[] {
   return fs.readdirSync(folder).filter((name) => name.endsWith('.json')).sort().map((name) => JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8')) as T);
 }
 
-export const spentToday = (folder: string, now: Date): number => {
+/** Throws when the amount can't be read: not knowing is no reason to spend. */
+export function spentToday(folder: string, now: Date): number {
   const file = path.join(folder, 'spent', `${day(now)}.json`);
-  return fs.existsSync(file) ? Number(JSON.parse(fs.readFileSync(file, 'utf8'))) : 0;
-};
+  if (!fs.existsSync(file)) return 0;
+  const spent: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (typeof spent !== 'number') throw new Error(`${file} holds no amount`);
+  return spent;
+}
+
+/** Switched off, the job neither asks nor saves. Messages are still collected, so none is lost. */
+export const isOff = (folder: string): boolean => fs.existsSync(path.join(folder, 'off'));
+export function switchJob(folder: string, on: boolean): void {
+  if (on) fs.rmSync(path.join(folder, 'off'), { force: true });
+  else write(path.join(folder, 'off'), true);
+}
 
 export const failedRuns = (folder: string, key: string): number => {
   const file = path.join(folder, 'failed', `${key}.json`);
@@ -142,16 +164,16 @@ async function judge(conversation: Conversation, earlier: Judged[], dependencies
 async function saveFacts(item: Judged, dependencies: JobDependencies): Promise<number> {
   const file = path.join(dependencies.folder, 'judged', `${item.key}.json`);
   let count = 0;
-  while (item.saved < item.plan.save.length) {
-    const fact = item.plan.save[item.saved];
+  while (item.ids.length < item.plan.save.length) {
+    const fact = item.plan.save[item.ids.length];
     const last = item.messages.filter((message) => fact.from.includes(message.id)).at(-1)!;
-    await dependencies.save(item.owner, {
+    const id = await dependencies.save(item.owner, {
       // The second line keeps equal facts of two agents apart: OB1 tells memories apart by their text alone.
       content: `${fact.text}\n(${last.author} to ${item.owner} in Buzz, ${minute(last.at)}, message ${fact.from.join(', ')})`,
-      sourceRef: `buzz:${last.channel}:${fact.from.join('+')}`,
+      sourceRef: `buzz-conversation:${last.channel}:${fact.from.join('+')}`,
       channel: last.channel,
     });
-    item.saved += 1;
+    item.ids.push(id);
     count += 1;
     write(file, item);
   }
@@ -163,6 +185,7 @@ export async function runConversationJob(dependencies: JobDependencies): Promise
   const { folder, now } = dependencies;
   const outcome: JobOutcome = { judged: 0, saved: 0, review: 0, waiting: 0, stopped: null, errors: [] };
   const waitingFolder = path.join(folder, 'waiting');
+  if (isOff(folder)) return { ...outcome, stopped: 'switched off', waiting: readAll(waitingFolder).length };
   const judged = readAll<Judged>(path.join(folder, 'judged'));
   const done = new Set(judged.flatMap((item) => item.messages.map((message) => message.id)));
   // A run that broke off after judging: the answer is paid for, so only the saving is left.
@@ -181,20 +204,23 @@ export async function runConversationJob(dependencies: JobDependencies): Promise
     return clean;
   });
   for (const conversation of conversationsOf(waiting).filter((item) => isOver(item, now()))) {
+    if (isOff(folder)) { outcome.stopped = 'switched off'; break; }
     if (failedRuns(folder, conversation.key) >= MAX_FAILED_RUNS) continue;
-    if (spentToday(folder, now()) >= DAILY_LIMIT_USD) { outcome.stopped = 'the daily limit is reached'; break; }
-    let left: number;
+    let spent: number, left: number;
     try {
+      spent = spentToday(folder, now());
       left = await dependencies.keyLeft();
+      if (Number.isNaN(left)) throw new Error('the balance is not a number');
     } catch (error) {
-      outcome.stopped = 'the balance of the key could not be read';
+      outcome.stopped = 'the balance or the amount spent today could not be read';
       outcome.errors.push(String(error).slice(0, 200));
       break;
     }
+    if (spent >= DAILY_LIMIT_USD) { outcome.stopped = 'the daily limit is reached'; break; }
     if (left < KEY_FLOOR_USD) { outcome.stopped = `less than ${KEY_FLOOR_USD} dollars left on the key`; break; }
     try {
       const plan = await judge(conversation, judged, dependencies);
-      const item: Judged = { key: conversation.key, owner: conversation.messages[0].owner, judgedAt: now().toISOString(), messages: conversation.messages, plan, saved: 0 };
+      const item: Judged = { key: conversation.key, owner: conversation.messages[0].owner, judgedAt: now().toISOString(), messages: conversation.messages, plan, ids: [] };
       write(path.join(folder, 'judged', `${item.key}.json`), item);
       judged.push(item);
       for (const message of item.messages) fs.rmSync(path.join(waitingFolder, `${message.id}.json`), { force: true });

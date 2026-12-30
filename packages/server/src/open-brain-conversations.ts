@@ -1,7 +1,12 @@
-// Hourly: judges the Buzz conversations that are over. With --report: mails Isla the daily count.
+// The Buzz conversation job.
+//   (nothing)        judges the conversations that are over; runs every hour
+//   report           mails Isla the daily count; with --dry-run it only shows it
+//   off | on         stops the job, or lets it go on. Messages are collected either way.
+//   list [day]       everything it saved since that day (YYYY-MM-DD), next to the messages
+//   remove all | ID  takes what it saved out of the agents' search. Switch it off first.
 import path from 'path';
-import { runConversationJob } from './services/conversation-job.js';
-import { dailyReport, readLogs } from './services/conversation-report.js';
+import { isOff, runConversationJob, switchJob } from './services/conversation-job.js';
+import { dailyReport, listSaved, readLogs, removeSaved } from './services/conversation-report.js';
 import { MAX_ANSWER_TOKENS } from './services/conversation-review.js';
 import { mailGroomingAlert, openRouterKey, readOpenRouterBudget } from './services/open-brain-grooming-budget.js';
 import { callOpenBrainTool, resolveOpenBrainRuntimeConfig } from './services/open-brain-runtime.js';
@@ -22,10 +27,15 @@ async function ask(model: string, messages: { role: string; content: string }[])
   return { response: answer, cost: answer.usage?.cost ?? null };
 }
 
-async function save(owner: string, fact: { content: string; sourceRef: string; channel: string }): Promise<void> {
+function memoryOf(owner: string) {
   const config = resolveOpenBrainRuntimeConfig(owner);
   if (!config) throw new Error(`no memory access for ${owner}`);
-  await callOpenBrainTool(config, 'capture_agent_memory', {
+  return config;
+}
+
+async function save(owner: string, fact: { content: string; sourceRef: string; channel: string }): Promise<string> {
+  const config = memoryOf(owner);
+  const { text } = await callOpenBrainTool(config, 'capture_agent_memory', {
     agent_id: config.agentId,
     scope: 'private_agent',
     project: `agent:${owner}`,
@@ -36,9 +46,28 @@ async function save(owner: string, fact: { content: string; sourceRef: string; c
     source_channel_id: fact.channel,
     content: fact.content,
   });
+  const id = text.match(/\| id=([0-9a-f-]{36})/)?.[1];
+  if (!id) throw new Error('the memory was saved without giving back its id');
+  return id;
 }
 
-if (process.argv.includes('--report')) {
+async function reject(owner: string, id: string): Promise<void> {
+  const config = memoryOf(owner);
+  await callOpenBrainTool(config, 'update_agent_memory', {
+    agent_id: config.agentId, memory_id: id, lifecycle_status: 'rejected', relation_reason: 'taken back from the Buzz conversation job',
+  });
+}
+
+const [command, argument] = process.argv.slice(2);
+if (command === 'off' || command === 'on') {
+  switchJob(FOLDER, command === 'on');
+  process.stdout.write(`The job is ${isOff(FOLDER) ? 'off' : 'on'}.\n`);
+} else if (command === 'list') {
+  process.stdout.write(`${listSaved(FOLDER, argument)}\n`);
+} else if (command === 'remove' && argument) {
+  if (argument === 'all' && !isOff(FOLDER)) throw new Error('Switch the job off first, or it goes on saving.');
+  process.stdout.write(`${await removeSaved(FOLDER, argument, reject)} removed.\n`);
+} else if (command === 'report') {
   const report = dailyReport(FOLDER, readLogs(LOGS), new Date());
   if (process.argv.includes('--dry-run')) {
     process.stdout.write(`${report.subject}\n\n${report.body}\n`);
@@ -46,6 +75,8 @@ if (process.argv.includes('--report')) {
     await mailGroomingAlert(report);
     report.done();
   }
+} else if (command) {
+  throw new Error(`Unknown command: ${process.argv.slice(2).join(' ')}`);
 } else {
   const outcome = await runConversationJob({
     folder: FOLDER,

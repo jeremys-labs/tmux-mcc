@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import {
-  DAILY_LIMIT_USD, failedRuns, MAX_FAILED_RUNS, minute, readAll, spentToday, write, type Judged, type WaitingMessage,
+  DAILY_LIMIT_USD, failedRuns, isOff, MAX_FAILED_RUNS, minute, readAll, spentToday, write, type Judged, type WaitingMessage,
 } from './conversation-job.js';
 
 /** What the subscribers logged about one of the person's messages. */
@@ -30,20 +30,24 @@ export function dailyReport(folder: string, log: LogLine[], now: Date): { subjec
   const open = readAll<Judged>(path.join(folder, 'judged')).filter((item) => !item.reported);
   const waiting = readAll<WaitingMessage>(path.join(folder, 'waiting'));
   const setAside = waiting.filter((message) => failedRuns(folder, message.id) >= MAX_FAILED_RUNS).map((message) => message.id);
-  const unsaved = open.filter((item) => item.saved < item.plan.save.length).length;
+  const unsaved = open.filter((item) => item.ids.length < item.plan.save.length).length;
   const review = open.flatMap((item) => item.plan.review.map((fact) =>
     `- ${item.owner}: ${fact.text}\n  Why: ${fact.reason}. Message ${fact.from.join(', ')}`));
   const oldest = waiting.length ? `, the oldest from ${minute(Math.min(...waiting.map((message) => message.at)))}` : '';
 
+  let spent: string;
+  try { spent = (spentToday(folder, now) * 100).toFixed(1); } catch { spent = 'AN UNREADABLE AMOUNT, so the job stands still,'; }
+
   const body = [
+    ...(isOff(folder) ? ['**The job is switched off.** Messages are still collected.', ''] : []),
     `**Messages in the last 24 hours:** ${received.size} received, ${recorded.size} stored for review, ${leftOut.size} left out on purpose, ${lost.length} missing.`,
     ...(lost.length ? [`Missing: ${lost.join(', ')}`] : []),
     ...[...reasons].map(([reason, ids]) => `- ${ids.size}: ${reason}`),
     '',
-    `**Since the last report:** ${open.length} conversations read, ${open.reduce((sum, item) => sum + item.saved, 0)} facts saved, ${review.length} to decide.`,
+    `**Since the last report:** ${open.length} conversations read, ${open.reduce((sum, item) => sum + item.ids.length, 0)} facts saved, ${review.length} to decide.`,
     ...(unsaved ? [`**Not fully saved yet:** ${unsaved} conversations. The next run tries again.`] : []),
     `**Waiting:** ${waiting.length} messages${oldest}.`,
-    `**Spent today:** ${(spentToday(folder, now) * 100).toFixed(1)} of ${DAILY_LIMIT_USD * 100} cents.`,
+    `**Spent today:** ${spent} of ${DAILY_LIMIT_USD * 100} cents.`,
     ...(setAside.length ? [`**Failed ${MAX_FAILED_RUNS} times and set aside:** ${setAside.join(', ')}`] : []),
     ...(review.length ? ['', '**To decide:**', ...review] : []),
   ].join('\n');
@@ -54,10 +58,44 @@ export function dailyReport(folder: string, log: LogLine[], now: Date): { subjec
     // Only once the mail is out, so that a mail that fails is made again.
     done: () => {
       for (const item of open) {
-        if (item.saved >= item.plan.save.length) write(path.join(folder, 'judged', `${item.key}.json`), { ...item, reported: true });
+        if (item.ids.length >= item.plan.save.length) write(path.join(folder, 'judged', `${item.key}.json`), { ...item, reported: true });
       }
     },
   };
+}
+
+/** Everything the job decided since a day (YYYY-MM-DD, or all), next to the messages it came from. */
+export function listSaved(folder: string, since = ''): string {
+  const items = readAll<Judged>(path.join(folder, 'judged')).filter((item) => minute(Date.parse(item.judgedAt) / 1000) >= since)
+    .sort((a, b) => a.judgedAt.localeCompare(b.judgedAt));
+  const count = items.reduce((sum, item) => sum + item.ids.length, 0);
+  return [`${items.length} conversations, ${count} facts saved`, ...items.flatMap((item) => [
+    '', `## ${item.owner}, read ${minute(Date.parse(item.judgedAt) / 1000)}`,
+    ...item.messages.map((message) => `> ${message.id.slice(0, 8)}, ${message.author}, ${minute(message.at)}: ${message.text.replace(/\n/g, '\n> ')}`),
+    '',
+    ...item.plan.save.map((fact, n) => {
+      const id = item.ids[n];
+      const state = !id ? 'NOT YET SAVED' : item.removed?.includes(id) ? 'REMOVED' : 'saved';
+      return `- ${state}: ${fact.text} [from ${fact.from.map((from) => from.slice(0, 8)).join(', ')}; memory ${id ?? 'none'}]`;
+    }),
+    ...item.plan.review.map((fact) => `- to decide: ${fact.text} (${fact.reason}) [from ${fact.from.map((from) => from.slice(0, 8)).join(', ')}]`),
+    ...(item.plan.save.length + item.plan.review.length ? [] : ['- nothing kept']),
+  ])].join('\n');
+}
+
+/** Takes one saved memory, or all of them, out of the agents' search. OB1 keeps the text, so this can be undone. */
+export async function removeSaved(folder: string, which: string, reject: (owner: string, id: string) => Promise<void>): Promise<number> {
+  let count = 0;
+  for (const item of readAll<Judged>(path.join(folder, 'judged'))) {
+    for (const id of item.ids) {
+      if ((which !== 'all' && which !== id) || item.removed?.includes(id)) continue;
+      await reject(item.owner, id);
+      item.removed = [...item.removed ?? [], id];
+      write(path.join(folder, 'judged', `${item.key}.json`), item);
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /** Lines of every subscriber's log. A half-written last line is skipped. */

@@ -2,8 +2,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { conversationsOf, runConversationJob, spentToday, type WaitingMessage } from './conversation-job.js';
-import { dailyReport } from './conversation-report.js';
+import { conversationsOf, runConversationJob, spentToday, switchJob, type WaitingMessage } from './conversation-job.js';
+import { dailyReport, listSaved, removeSaved } from './conversation-report.js';
 
 let folder: string;
 beforeEach(() => { folder = fs.mkdtempSync(path.join(os.tmpdir(), 'conversations-')); fs.mkdirSync(path.join(folder, 'waiting')); });
@@ -26,7 +26,7 @@ function setup(options: { cost?: number | null; keyLeft?: number | Error } = {})
       : { facts: messages.map((item: { n: number; text: string }) => ({ text: item.text.replace('I like', 'Jeremy likes'), from: [item.n], topic: 't', understood: true, lasting: true, anothers_wish: false, sensitive: item.text.includes('private') })) };
     return { response: complete(answer), cost: options.cost === undefined ? 0.004 : options.cost };
   });
-  const save = vi.fn(async (owner: string, fact: { content: string; sourceRef: string }) => { saved.push({ owner, ...fact }); });
+  const save = vi.fn(async (owner: string, fact: { content: string; sourceRef: string }) => { saved.push({ owner, ...fact }); return `id-${fact.sourceRef.split(':')[2]}`; });
   const keyLeft = vi.fn(async () => { if (options.keyLeft instanceof Error) throw options.keyLeft; return options.keyLeft ?? 9; });
   const run = (now = NOW) => runConversationJob({ folder, now: () => now, agentNames: ['Eli'], keyLeft, ask, save });
   return { saved, ask, save, keyLeft, run };
@@ -36,7 +36,7 @@ it('every saved fact carries the ids of the messages it rests on', async () => {
   leave(message('tea'), message('jazz', { at: noon + 60 }));
   const { saved, run } = setup();
   expect(await run()).toMatchObject({ judged: 1, saved: 2, waiting: 0, stopped: null, errors: [] });
-  expect(saved.map((fact) => fact.sourceRef)).toEqual(['buzz:c1:tea', 'buzz:c1:jazz']);
+  expect(saved.map((fact) => fact.sourceRef)).toEqual(['buzz-conversation:c1:tea', 'buzz-conversation:c1:jazz']);
   expect(saved[0].content).toBe('Jeremy likes tea\n(Jeremy to eli in Buzz, 2026-12-31 07:00 ET, message tea)');
 });
 
@@ -82,15 +82,77 @@ it('counts a call of unknown cost, and one whose answer is useless', async () =>
   expect(spentToday(folder, NOW)).toBeCloseTo(0.03 + (ask.mock.calls.length - 1) * 0.05);
 });
 
-it('asks nothing when less than 2 dollars are left, or when the balance is unknown', async () => {
+it.each([
+  ['just under 2 dollars', 1.999, 0], ['exactly 2 dollars', 2, 1], ['just over 2 dollars', 2.001, 1],
+  ['the balance cannot be read', new Error('down'), 0], ['the balance is not a number', NaN, 0],
+])('key: %s', async (_name, keyLeft, judged) => {
   leave(message('tea'));
-  for (const keyLeft of [1.99, new Error('down')]) {
-    const { ask, run } = setup({ keyLeft });
-    expect((await run()).stopped).toMatch(/2 dollars|balance/);
-    expect(ask).not.toHaveBeenCalled();
+  const { ask, run } = setup({ keyLeft });
+  const outcome = await run();
+  expect(outcome.judged).toBe(judged);
+  expect(ask.mock.calls.length > 0).toBe(judged > 0);
+  expect(waiting()).toEqual(judged ? [] : ['tea']);
+  if (!judged) expect(outcome.stopped).toMatch(/2 dollars|balance/);
+});
+
+it.each([['just under 15 cents', '0.1499', true], ['exactly 15 cents', '0.15', false], ['the amount cannot be read', 'broken', false], ['the amount is not a number', '"x"', false]])(
+  'day: %s', async (_name, spent, asks) => {
+    leave(message('tea'));
+    fs.mkdirSync(path.join(folder, 'spent'));
+    fs.writeFileSync(path.join(folder, 'spent', '2026-12-31.json'), spent);
+    const { ask, run } = setup();
+    const outcome = await run();
+    expect(ask.mock.calls.length).toBe(asks ? 1 : 0);
+    expect(outcome.stopped).toMatch(/daily limit|could not be read/);
+    expect(dailyReport(folder, [], NOW).body).toContain('of 15 cents');
     expect(waiting()).toEqual(['tea']);
-  }
-  expect((await setup({ keyLeft: 2 }).run()).judged).toBe(1);
+  });
+
+it('what waited for the next day is judged and saved once', async () => {
+  leave(message('tea'), message('jazz', { channel: 'c2', at: noon + 1 }));
+  const { saved, run } = setup({ cost: 0.08 });
+  expect(await run()).toMatchObject({ judged: 1, waiting: 1, stopped: 'the daily limit is reached' });
+  const tomorrow = new Date('2027-01-01T12:00:00Z');
+  expect(await run(tomorrow)).toMatchObject({ judged: 1, waiting: 0 });
+  await run(tomorrow); await run(new Date('2027-01-02T12:00:00Z'));
+  expect(saved.map((fact) => fact.sourceRef)).toEqual(['buzz-conversation:c1:tea', 'buzz-conversation:c2:jazz']);
+});
+
+it('switched off it neither asks nor saves, and afterwards it goes on where it was', async () => {
+  leave(message('tea'), message('jazz', { at: noon + 60 }), message('rain', { channel: 'c2', at: noon + 61 }));
+  const { ask, save, run } = setup();
+  save.mockRejectedValue(new Error('memory is down'));
+  const answer = ask.getMockImplementation()!;
+  // Switched off in the middle of a run.
+  ask.mockImplementation(async (model, question) => { switchJob(folder, false); return answer(model, question); });
+  expect(await run()).toMatchObject({ judged: 1, stopped: 'switched off' });
+  save.mockClear(); ask.mockClear();
+  expect(await run()).toMatchObject({ judged: 0, saved: 0, waiting: 1, stopped: 'switched off' });
+  expect(ask).not.toHaveBeenCalled();
+  expect(save).not.toHaveBeenCalled();
+  expect(dailyReport(folder, [], NOW).body).toContain('switched off');
+  switchJob(folder, true);
+  ask.mockImplementation(answer);
+  save.mockImplementation(async (_owner, fact) => `id-${fact.sourceRef}`);
+  expect(await run()).toMatchObject({ judged: 1, saved: 3, waiting: 0, stopped: null });
+});
+
+it('lists each saved fact with its messages, and takes back one or all', async () => {
+  leave(message('tea'), message('private', { at: noon + 1 }), message('jazz', { channel: 'c2', at: noon + 2, owner: 'nova' }));
+  await setup().run();
+  const list = listSaved(folder, '2026-12-31');
+  expect(list).toContain('2 conversations, 2 facts saved');
+  expect(list).toContain('> tea, Jeremy, 2026-12-31 07:00 ET: I like tea');
+  expect(list).toContain('- saved: Jeremy likes tea [from tea; memory id-tea]');
+  expect(list).toContain('- to decide: Jeremy likes private');
+  expect(listSaved(folder, '2027-01-01')).toContain('0 conversations');
+
+  const reject = vi.fn(async () => undefined);
+  expect(await removeSaved(folder, 'id-tea', reject)).toBe(1);
+  expect(listSaved(folder)).toContain('- REMOVED: Jeremy likes tea');
+  expect(await removeSaved(folder, 'all', reject)).toBe(1);
+  expect(await removeSaved(folder, 'all', reject)).toBe(0);
+  expect(reject.mock.calls).toEqual([['eli', 'id-tea'], ['nova', 'id-jazz']]);
 });
 
 it('looks at the balance again before each conversation', async () => {
@@ -103,13 +165,13 @@ it('looks at the balance again before each conversation', async () => {
 it('a run that breaks off while saving goes on without paying again or saving twice', async () => {
   leave(message('tea'), message('jazz', { at: noon + 60 }));
   const { saved, ask, save, run } = setup();
-  save.mockImplementationOnce(async (owner, fact) => { saved.push({ owner, ...fact }); }).mockRejectedValueOnce(new Error('memory is down'));
+  save.mockImplementationOnce(async (owner, fact) => { saved.push({ owner, ...fact }); return `id-${fact.sourceRef.split(':')[2]}`; }).mockRejectedValueOnce(new Error('memory is down'));
   expect((await run()).errors).toHaveLength(1);
   expect(waiting()).toEqual([]);
   const paid = ask.mock.calls.length;
   expect(await run()).toMatchObject({ saved: 1, errors: [] });
   expect(ask).toHaveBeenCalledTimes(paid);
-  expect(saved.map((fact) => fact.sourceRef)).toEqual(['buzz:c1:tea', 'buzz:c1:jazz']);
+  expect(saved.map((fact) => fact.sourceRef)).toEqual(['buzz-conversation:c1:tea', 'buzz-conversation:c1:jazz']);
 });
 
 it('memory being down does not count against the conversation', async () => {
@@ -117,7 +179,7 @@ it('memory being down does not count against the conversation', async () => {
   const { save, run } = setup();
   save.mockRejectedValue(new Error('memory is down'));
   for (let n = 0; n < 4; n++) await run();
-  save.mockResolvedValue(undefined);
+  save.mockResolvedValue('id-tea');
   expect(await run()).toMatchObject({ saved: 1, errors: [] });
 });
 
