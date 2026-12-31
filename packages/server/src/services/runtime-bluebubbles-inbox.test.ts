@@ -11,6 +11,7 @@ import {
   type BlueBubblesInboxEntry,
 } from './runtime-bluebubbles-inbox.js';
 import { createRuntimeEventEmitter } from './runtime-events.js';
+import { createRuntimeTaskQueue } from './runtime-task-queue.js';
 
 vi.mock('./answer-context.js', () => ({
   buildAnswerContext: vi.fn(async () => '[Answer Context]\nKnown BB context.'),
@@ -83,7 +84,7 @@ describe('runtime bluebubbles inbox delivery', () => {
     const events = createRuntimeEventEmitter({
       agent: 'isla',
       runtime: 'claude',
-      sinks: [(event) => order.push(event.name)],
+      sinks: [(event) => { order.push(event.name); }],
     });
     const submitPrompt = vi.fn(async (prompt: string) => {
       order.push('submit');
@@ -158,5 +159,26 @@ describe('runtime bluebubbles inbox delivery', () => {
 
     expect(deliveredIds.has('bb_1')).toBe(false);
     expect(readPendingBlueBubblesInboxEntries(tmpDir, 'isla')).toEqual([item]);
+  });
+
+  it('goes ahead of agent mail that is already waiting', async () => {
+    const queue = createRuntimeTaskQueue();
+    const order: string[] = [];
+    writeInbox(tmpDir, [entry()]);
+    queue.enqueue(async () => { order.push('running'); });
+    queue.enqueue(async () => { order.push('mail'); });
+
+    enqueuePendingRuntimeBlueBubblesInbox({
+      agentKey: 'isla',
+      contentRoot: tmpDir,
+      deliveredIds: new Set<string>(),
+      events: createRuntimeEventEmitter({ agent: 'isla', runtime: 'claude', sinks: [] }),
+      submitPrompt: async () => { order.push('person'); },
+      runtimeLogPath: path.join(tmpDir, 'runtime.log'),
+      enqueue: queue.enqueue,
+    });
+    await queue.idle();
+
+    expect(order).toEqual(['running', 'person', 'mail']);
   });
 });

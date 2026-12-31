@@ -10,6 +10,7 @@ import {
   runtimeDiscordDeliveryKey,
 } from './runtime-discord-inbox.js';
 import { createRuntimeEventEmitter } from './runtime-events.js';
+import { createRuntimeTaskQueue } from './runtime-task-queue.js';
 import { buildAnswerContext } from './answer-context.js';
 
 vi.mock('./answer-context.js', async (importActual) => ({
@@ -67,7 +68,7 @@ describe('runtime discord inbox delivery', () => {
     const events = createRuntimeEventEmitter({
       agent: 'enzo',
       runtime: 'codex',
-      sinks: [(event) => order.push(event.name)],
+      sinks: [(event) => { order.push(event.name); }],
     });
     const submitPrompt = vi.fn(async (prompt: string) => {
       order.push('submit');
@@ -398,5 +399,26 @@ describe('runtime discord inbox delivery', () => {
     expect(queued).toHaveLength(1);
     await queued[0]();
     expect(readInboxCursor(tmpDir, 'enzo').lineCount).toBe(2);
+  });
+
+  it('goes ahead of agent mail that is already waiting', async () => {
+    const queue = createRuntimeTaskQueue();
+    const order: string[] = [];
+    writeInbox(tmpDir, 'enzo', [entry()]);
+    queue.enqueue(async () => { order.push('running'); });
+    queue.enqueue(async () => { order.push('mail'); });
+
+    enqueuePendingRuntimeDiscordInbox({
+      agentKey: 'enzo',
+      contentRoot: tmpDir,
+      deliveredIds: new Set<string>(),
+      events: createRuntimeEventEmitter({ agent: 'enzo', runtime: 'claude', sinks: [] }),
+      submitPrompt: async () => { order.push('person'); },
+      runtimeLogPath: path.join(tmpDir, 'runtime.log'),
+      enqueue: queue.enqueue,
+    });
+    await queue.idle();
+
+    expect(order).toEqual(['running', 'person', 'mail']);
   });
 });

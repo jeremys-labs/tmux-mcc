@@ -45,7 +45,7 @@ describe('runtime handoff injection', () => {
       events: createRuntimeEventEmitter({
         agent: 'enzo',
         runtime: 'codex',
-        sinks: [(event) => seenEvents.push(event.name)],
+        sinks: [(event) => { seenEvents.push(event.name); }],
       }),
       submitHandoff: async (prompt) => {
         submitted.push(prompt);
@@ -76,7 +76,7 @@ describe('runtime handoff injection', () => {
       events: createRuntimeEventEmitter({
         agent: 'enzo',
         runtime: 'codex',
-        sinks: [(event) => seenEvents.push(event.name)],
+        sinks: [(event) => { seenEvents.push(event.name); }],
       }),
       // Gate never opened: submit reports the handoff was NOT delivered.
       submitHandoff: async () => false,
