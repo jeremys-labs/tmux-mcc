@@ -241,6 +241,14 @@ export class ClaudeNotDeliveredError extends Error {
   }
 }
 
+/** It waited for a free moment while a person's message came in. Nothing was typed; it comes again. */
+export class ClaudeSteppedAsideError extends ClaudeNotDeliveredError {
+  constructor(key: string) {
+    super(key, "a person's message goes first", true);
+    this.name = 'ClaudeSteppedAsideError';
+  }
+}
+
 export interface ClaudeDeliveryOptions {
   projectDir: string;
   /** The rendered screen with its colors. Absent outside tmux: no idle check, no Enter again. */
@@ -271,6 +279,8 @@ export interface ClaudeDeliveryRequest {
   sentAt?: string;
   /** A person is waiting: type it even while Claude works, and let Claude queue it. */
   bypassIdleGate?: boolean;
+  /** For messages no person waits on: true ends the wait for a free moment, before typing. */
+  shouldStepAside?: () => boolean;
   onBeforeType?: () => void | Promise<void>;
 }
 
@@ -344,6 +354,7 @@ export function createClaudeDelivery(options: ClaudeDeliveryOptions): ClaudeDeli
           readySince = null;
         }
       }
+      if (request.shouldStepAside?.()) throw new ClaudeSteppedAsideError(request.key);
       if (Date.now() >= deadline) {
         const reason = state === 'absent' && attempt.typings >= maxTypings
           ? `typed ${attempt.typings} times without a turn in the session log`

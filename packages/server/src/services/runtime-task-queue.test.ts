@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createRuntimeTaskQueue } from './runtime-task-queue.js';
+import { createRuntimeTaskQueue, MAX_TRIES_AHEAD } from './runtime-task-queue.js';
 
 describe('runtime task queue', () => {
   it('runs tasks serially in enqueue order', async () => {
@@ -134,5 +134,44 @@ describe('runtime task queue', () => {
     await queue.idle();
 
     expect(queue.queueDepth()).toBe(0);
+  });
+
+  describe("a person's message", () => {
+    const setup = () => {
+      const queue = createRuntimeTaskQueue();
+      const seen: string[] = [];
+      const add = (name: string, personKey?: string) =>
+        queue.enqueue(async () => { seen.push(name); }, personKey ? { personKey } : undefined);
+      return { queue, seen, add };
+    };
+
+    it('goes ahead of waiting mail, not ahead of the running task or of people before it', async () => {
+      const { queue, seen, add } = setup();
+      add('running');
+      add('mail 1');
+      add('mail 2');
+      expect(queue.personWaiting()).toBe(false);
+      add('person 1', 'p1');
+      add('person 2', 'p2');
+      expect(queue.personWaiting()).toBe(true);
+      await queue.idle();
+      expect(seen).toEqual(['running', 'person 1', 'person 2', 'mail 1', 'mail 2']);
+      expect(queue.personWaiting()).toBe(false);
+      expect(queue.queueDepth()).toBe(0);
+    });
+
+    it('goes back in line after too many failed tries, so mail still gets through', async () => {
+      const { queue, seen, add } = setup();
+      for (let i = 0; i < MAX_TRIES_AHEAD; i += 1) add(`try ${i + 1}`, 'stuck');
+      await queue.idle();
+      seen.length = 0;
+      add('running');
+      add('mail');
+      add('stuck again', 'stuck');
+      expect(queue.personWaiting()).toBe(false);
+      add('someone else', 'other');
+      await queue.idle();
+      expect(seen).toEqual(['running', 'someone else', 'mail', 'stuck again']);
+    });
   });
 });

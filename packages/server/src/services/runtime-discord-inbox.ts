@@ -191,6 +191,7 @@ export function enqueuePendingRuntimeDiscordInbox(input: EnqueuePendingRuntimeDi
         appendRuntimeLog(input.runtimeLogPath, `inject error ${entry.id}: ${String(error)}`);
       }
     }, {
+      personKey: `discord ${deliveryKey}`,
       onTimeout: () => {
         // Timed-out delivery never acked (cursor not advanced); release the id so it is retried.
         input.deliveredIds.delete(deliveryKey);

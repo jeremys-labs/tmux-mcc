@@ -9,10 +9,17 @@ export interface EnqueueOptions {
    * run that cleanup (e.g. release a dedup id so the delivery is retried) at the queue level.
    */
   onTimeout?: () => void;
+  /**
+   * Set for a message from a person, to its id: it goes ahead of everything that is not from a
+   * person. People's messages keep their own order.
+   */
+  personKey?: string;
 }
 
 export interface RuntimeTaskQueue {
   enqueue(task: RuntimeTask, opts?: EnqueueOptions): void;
+  /** A person's message is next in line. A running task that only waits should make room. */
+  personWaiting(): boolean;
   /** Number of tasks currently queued (includes the running task). */
   queueDepth(): number;
   idle(): Promise<void>;
@@ -27,9 +34,44 @@ export interface CreateRuntimeTaskQueueOptions {
   defaultTimeoutMs?: number;
 }
 
+/** A message that fails this often goes back in line, or it would hold up everything else for good. */
+export const MAX_TRIES_AHEAD = 5;
+const MAX_REMEMBERED_TRIES = 500;
+
+interface WaitingTask {
+  run: RuntimeTask;
+  person: boolean;
+}
+
 export function createRuntimeTaskQueue(options: CreateRuntimeTaskQueueOptions = {}): RuntimeTaskQueue {
-  let chain: Promise<void> = Promise.resolve();
+  const waiting: WaitingTask[] = [];
+  const triesAhead = new Map<string, number>();
+  let drained: Promise<void> = Promise.resolve();
+  let running = false;
   let depth = 0;
+
+  function goesAhead(personKey: string | undefined): boolean {
+    if (personKey === undefined) return false;
+    const tries = (triesAhead.get(personKey) ?? 0) + 1;
+    triesAhead.delete(personKey);
+    triesAhead.set(personKey, tries);
+    if (triesAhead.size > MAX_REMEMBERED_TRIES) triesAhead.delete(triesAhead.keys().next().value!);
+    return tries <= MAX_TRIES_AHEAD;
+  }
+
+  async function drain(): Promise<void> {
+    running = true;
+    for (let next = waiting.shift(); next; next = waiting.shift()) {
+      await Promise.resolve(); // never start a task inside enqueue()
+      try {
+        await next.run();
+      } catch {
+        // The task's own handler reports it; the next task must still run.
+      }
+      depth -= 1;
+    }
+    running = false;
+  }
 
   function withTimeout(task: RuntimeTask, timeoutMs: number, onTimeout?: () => void): RuntimeTask {
     return () => {
@@ -54,18 +96,20 @@ export function createRuntimeTaskQueue(options: CreateRuntimeTaskQueueOptions = 
       depth += 1;
       const timeoutMs = opts?.timeoutMs ?? options.defaultTimeoutMs;
       const wrapped = timeoutMs ? withTimeout(task, timeoutMs, opts?.onTimeout) : task;
-      chain = chain
-        .then(wrapped)
-        .catch(() => undefined)
-        .finally(() => {
-          depth -= 1;
-        });
+      const entry = { run: wrapped, person: goesAhead(opts?.personKey) };
+      const firstOther = entry.person ? waiting.findIndex((task) => !task.person) : -1;
+      if (firstOther === -1) waiting.push(entry);
+      else waiting.splice(firstOther, 0, entry);
+      if (!running) drained = drain();
+    },
+    personWaiting() {
+      return waiting[0]?.person ?? false;
     },
     queueDepth() {
       return depth;
     },
     idle() {
-      return chain;
+      return drained;
     },
   };
 }
