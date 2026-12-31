@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tsconfigPath = path.join(packageRoot, 'tsconfig.json');
 const KNOWN_EXCLUSIONS = new Set(['src/**/*.test.ts']);
-const TEST_ERROR_BASELINE = 48;
+const TEST_ERROR_BASELINE = 44;
 
 export function analyzeTypecheckScope(config) {
   const excludedPatterns = Array.isArray(config.exclude)

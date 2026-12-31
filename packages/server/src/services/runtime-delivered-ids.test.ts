@@ -7,11 +7,11 @@ describe('createBoundedIdSet', () => {
     set.add('a');
     set.add('b');
     set.add('c');
-    set.settle('a');
-    set.settle('b');
-    set.settle('c');
+    set.settle!('a');
+    set.settle!('b');
+    set.settle!('c');
     set.add('d');
-    set.settle('d');
+    set.settle!('d');
 
     expect(set.has('a')).toBe(false); // oldest settled evicted
     expect(set.has('b')).toBe(true);
@@ -25,13 +25,13 @@ describe('createBoundedIdSet', () => {
     set.add('oldest-queued'); // in flight, never acked
     set.add('b');
     set.add('c');
-    set.settle('b');
-    set.settle('c');
+    set.settle!('b');
+    set.settle!('c');
 
     // Adding a fourth id pushes over the cap. Only settled ids are eviction candidates,
     // so the oldest *settled* id ('b') is evicted — never the in-flight 'oldest-queued'.
     set.add('d');
-    set.settle('d');
+    set.settle!('d');
 
     expect(set.has('oldest-queued')).toBe(true);
     expect(set.has('b')).toBe(false);
@@ -51,8 +51,8 @@ describe('createBoundedIdSet', () => {
     expect(set.has('c')).toBe(true);
 
     // Once two settle, the next settle can bring it back to the cap.
-    set.settle('a');
-    set.settle('b');
+    set.settle!('a');
+    set.settle!('b');
     expect(set.size).toBe(2);
     expect(set.has('c')).toBe(true); // still in flight, retained
   });
@@ -60,7 +60,7 @@ describe('createBoundedIdSet', () => {
   it('delete drops the id from both membership and the eviction queue', () => {
     const set = createBoundedIdSet(3);
     set.add('a');
-    set.settle('a');
+    set.settle!('a');
     expect(set.delete('a')).toBe(true);
     expect(set.has('a')).toBe(false);
     expect(set.size).toBe(0);

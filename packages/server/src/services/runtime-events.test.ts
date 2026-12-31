@@ -13,7 +13,7 @@ describe('runtime events', () => {
       agent: 'enzo',
       runtime: 'codex',
       now: () => new Date('2026-05-12T22:00:00.000Z'),
-      sinks: [(event) => seen.push(`${event.name}:${event.messageId}:${event.source}`)],
+      sinks: [(event) => { seen.push(`${event.name}:${event.messageId}:${event.source}`); }],
     });
 
     await runInboundRuntimeTurn({
@@ -37,7 +37,7 @@ describe('runtime events', () => {
     const emitter = createRuntimeEventEmitter({
       agent: 'enzo',
       runtime: 'codex',
-      sinks: [(event) => seen.push(event)],
+      sinks: [(event) => { seen.push(event); }],
     });
 
     await expect(

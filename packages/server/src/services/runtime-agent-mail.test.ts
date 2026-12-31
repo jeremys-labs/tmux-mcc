@@ -54,7 +54,7 @@ describe('runtime agent-mail delivery', () => {
     const events = createRuntimeEventEmitter({
       agent: 'enzo',
       runtime: 'codex',
-      sinks: [(event) => order.push(event.name)],
+      sinks: [(event) => { order.push(event.name); }],
     });
     const mailStore = {
       ackMessage: vi.fn(() => {

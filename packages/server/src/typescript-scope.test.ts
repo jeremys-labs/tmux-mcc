@@ -86,18 +86,18 @@ describe('TypeScript evidence scope', () => {
     );
   });
 
-  it('quarantines the 48 existing test-file errors and refuses growth', () => {
+  it('quarantines the 44 existing test-file errors and refuses growth', () => {
     const existing = Array.from(
-      { length: 48 },
+      { length: 44 },
       (_, index) => `src/example-${index}.test.ts(1,1): error TS2322: existing`,
     ).join('\n');
     const newError = 'src/new.test.ts(2,3): error TS2345: new regression';
 
-    expect(countTestFileErrors(existing)).toBe(48);
+    expect(countTestFileErrors(existing)).toBe(44);
     expect(() => assertTestErrorBaseline(countTestFileErrors(existing))).not.toThrow();
     expect(() =>
       assertTestErrorBaseline(countTestFileErrors(`${existing}\n${newError}`)),
-    ).toThrow('Test-file TypeScript errors grew from 48 to 49');
+    ).toThrow('Test-file TypeScript errors grew from 44 to 45');
   });
 
   it('refuses to interpret zero compiled test files as zero test errors', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { EventInboxRecord } from './event-inbox.js';
+import type { EventInboxRecord } from '@agent-comms/event-inbox';
 import {
   deliverRuntimeEventInbox,
   enqueuePendingRuntimeEventInbox,
@@ -53,7 +53,7 @@ describe('runtime event-inbox delivery', () => {
     const events = createRuntimeEventEmitter({
       agent: 'hank',
       runtime: 'codex',
-      sinks: [(runtimeEvent) => order.push(runtimeEvent.name)],
+      sinks: [(runtimeEvent) => { order.push(runtimeEvent.name); }],
     });
     const eventInbox = {
       ackEvent: vi.fn(() => {
