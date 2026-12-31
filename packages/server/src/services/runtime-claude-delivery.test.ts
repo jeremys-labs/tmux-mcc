@@ -7,9 +7,12 @@ import type { EventInboxRecord } from '@agent-comms/event-inbox';
 import { deliverRuntimeAgentMail } from './runtime-agent-mail.js';
 import { deliverRuntimeEventInbox } from './runtime-event-inbox.js';
 import { createRuntimeEventEmitter } from './runtime-events.js';
+import { startRuntimeInboxPollers } from './runtime-inbox-pollers.js';
+import { createRuntimeTaskQueue } from './runtime-task-queue.js';
 import {
   claudeIdleGatePolicy,
   ClaudeNotDeliveredError,
+  ClaudeSteppedAsideError,
   createClaudeDelivery,
   createHumanEventAttemptGate,
   eventInboxOriginIsHuman,
@@ -106,6 +109,10 @@ describe('Claude human-origin delivery policy', () => {
     expect(wrapper).toContain('matches: matchesMarker(`| id=${message.id} |`)');
     expect(wrapper).toContain('matches: matchesMarker(`message_id="${entry.id}" user=`)');
     expect(wrapper).toContain('matches: matchesMarker(`message_id="${entry.id}"`)');
+    // Mail and fleet agents make room for a person; a person's message never does.
+    expect(wrapper.match(/shouldStepAside: taskQueue\.personWaiting/g)).toHaveLength(2);
+    expect(wrapper).toContain('...(humanOrigin ? {} : { shouldStepAside: taskQueue.personWaiting })');
+    expect(wrapper).toContain('if (!(error instanceof ClaudeSteppedAsideError)) incident.failed(request.key, error);');
     // Mail recovered after a restart had its turn already and is brought back on purpose.
     expect(wrapper).toContain("...(message.status === 'new' ? { sentAt: message.createdAt } : {})");
     expect(wrapper).toContain('...(entry.replayed_from ? {} : { sentAt: entry.timestamp })');
@@ -503,5 +510,140 @@ describe('acking', () => {
     claude.working = false;
     await run;
     expect(ackEvent).toHaveBeenCalledExactlyOnceWith('zara', 1784);
+  });
+});
+
+// 2026-12-31: Jeremy's message to Marcus waited behind three mails, each waiting for a free moment.
+describe('a person writes while mail waits for a working agent', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    vi.stubEnv('OPEN_BRAIN_RUNTIME_DISABLED', '1');
+    vi.stubEnv('AGENTS_ROOT', projectDir());
+  });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+  async function pass(ms: number): Promise<void> {
+    for (let t = 0; t < ms; t += 250) {
+      await vi.advanceTimersByTimeAsync(250);
+      await new Promise((resolve) => setImmediate(resolve)); // file reads of the context lookup
+    }
+  }
+
+  /** The real queue, pollers and delivery, with the times the wrapper uses. */
+  function agent() {
+    const claude = new FakeClaude();
+    claude.working = true;
+    claude.keyAt = -Infinity;
+    const queue = createRuntimeTaskQueue({ defaultTimeoutMs: 180_000 });
+    const delivery = claude.delivery({ idleTimeoutMs: 90_000, receiptTimeoutMs: 20_000, stableMs: 2_000, enterEveryMs: 3_000, pollMs: 250 });
+    const mails: AgentMailMessage[] = [];
+    const inbox: EventInboxRecord[] = [];
+    const acked: string[] = [];
+    const midTurn = createHumanEventAttemptGate();
+    const runtimeLogPath = path.join(claude.dir, 'runtime.log');
+    const pollers = startRuntimeInboxPollers({
+      agentKey: 'marcus', contentRoot: claude.dir, events: createRuntimeEventEmitter({ agent: 'marcus', runtime: 'claude', sinks: [] }),
+      openBrainConfig: null, runtimeLogPath, enqueue: queue.enqueue,
+      discord: { submitPrompt: async () => {} },
+      blueBubbles: { submitPrompt: async () => {} },
+      agentMail: {
+        mailStore: {
+          listInbox: ({ status }: { status?: string }) => (status === 'new' ? mails.filter((m) => !acked.includes(m.id)) : []),
+          ackMessage: (_agent: string, id: string) => { acked.push(id); },
+        } as never,
+        submitPrompt: (prompt, message) => delivery.deliver({
+          key: `mail ${message.id}`, prompt, matches: matchesMarker(`| id=${message.id} |`), shouldStepAside: queue.personWaiting,
+        }),
+      },
+      eventInbox: {
+        eventInbox: {
+          listInbox: () => inbox.filter((e) => !acked.includes(String(e.id))),
+          ackEvent: (_agent: string, id: number) => { acked.push(String(id)); },
+        } as never,
+        submitPrompt: (prompt, item) => delivery.deliver({
+          key: `event-inbox ${item.id}`, prompt, matches: matchesEvent(String(item.id)),
+          bypassIdleGate: claudeIdleGatePolicy({ source: 'event-inbox', eventId: String(item.id), event: item, attemptHumanEventMidTurn: midTurn }),
+        }),
+      },
+    });
+    const send = (id: string) => mails.push({
+      id, correlationId: 'c', fromAgent: 'isla', toAgent: 'marcus', type: 'note', priority: 'normal', subject: 'Hi', bodyMd: 'Read this',
+      relatedProject: null, requiresResponse: false, status: 'new', createdAt: new Date().toISOString(), ackedAt: null, closedAt: null,
+    } as unknown as AgentMailMessage);
+    const typedCount = (id: string) => claude.typed.filter((text) => text.includes(`id=${id} |`)).length;
+    return { claude, pollers, inbox, acked, send, typedCount, runtimeLogPath };
+  }
+
+  it('gets the message in within 10 seconds, and each mail arrives once afterwards', async () => {
+    const { claude, pollers, inbox, acked, send, typedCount } = agent();
+    const ids = ['msg_1', 'msg_2', 'msg_3'];
+    ids.forEach(send);
+    await pass(30_000);
+    expect(claude.typed).toHaveLength(0);
+
+    inbox.push(event());
+    // Claude takes a queued message in at its next step, here within 2 seconds.
+    const steps = setInterval(() => {
+      const last = claude.typed.at(-1);
+      if (claude.working && last) record(claude.dir, pickedUp(last));
+    }, 2_000);
+    await pass(10_000);
+    clearInterval(steps);
+    expect(acked).toEqual(['1784']);
+    expect(claude.typed).toHaveLength(1);
+
+    await pass(100_000);
+    expect(acked).toEqual(['1784']);
+    claude.working = false;
+    await pass(60_000);
+    pollers.stop();
+    expect([...acked].sort()).toEqual(['1784', ...ids]);
+    expect(ids.map(typedCount)).toEqual([1, 1, 1]);
+    expect(claude.typed).toHaveLength(4);
+  });
+
+  it('does not let another agent\'s Buzz message push in', async () => {
+    const pins = path.join(projectDir(), 'pins.json');
+    fs.writeFileSync(pins, JSON.stringify({ agents: { isla: 'agent-key' } }));
+    vi.stubEnv('BUZZ_AGENT_PUBKEYS', pins);
+    const { claude, pollers, inbox, send, runtimeLogPath } = agent();
+    send('msg_1');
+    await pass(10_000);
+    inbox.push({ ...event(), payload: { pubkey: 'agent-key' } });
+    await pass(20_000);
+    pollers.stop();
+    expect(claude.typed).toHaveLength(0);
+    expect(fs.existsSync(runtimeLogPath) ? fs.readFileSync(runtimeLogPath, 'utf8') : '').not.toContain('goes first');
+  });
+});
+
+describe('stepping aside for a person', () => {
+  useSteadyClock();
+
+  it('ends the wait without typing, and the next attempt delivers once', async () => {
+    const claude = new FakeClaude();
+    claude.working = true;
+    const delivery = claude.delivery();
+    let person = true;
+    const message = { ...mail(), shouldStepAside: () => person };
+    await expect(delivery.deliver(message)).rejects.toBeInstanceOf(ClaudeSteppedAsideError);
+    expect(claude.typed).toHaveLength(0);
+    person = false;
+    claude.working = false;
+    await delivery.deliver(message);
+    expect(claude.typed).toHaveLength(1);
+  });
+
+  it('first presses Enter on its own text, which would block the person\'s message too', async () => {
+    const claude = new FakeClaude();
+    claude.loseEnters = 1_000;
+    const delivery = claude.delivery();
+    let person = false;
+    const message = { ...mail(), shouldStepAside: () => person };
+    await expect(delivery.deliver(message)).rejects.toThrow('our text is in the input box');
+    person = true;
+    claude.loseEnters = 0;
+    await delivery.deliver(message);
+    expect(claude.typed).toHaveLength(1);
   });
 });

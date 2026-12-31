@@ -160,6 +160,19 @@ export function startRuntimeInboxPollers(input: RuntimeInboxPollersInput): Runti
       enqueue,
     });
 
+    // Before the mail: an idle queue starts the first task it gets.
+    if (eventInbox) {
+      enqueuePendingRuntimeEventInbox({
+        agentKey,
+        eventInbox: eventInbox.eventInbox,
+        deliveredIds: deliveredEventInboxIds,
+        events,
+        runtimeLogPath,
+        submitPrompt: eventInbox.submitPrompt,
+        enqueue,
+      });
+    }
+
     enqueuePendingRuntimeAgentMail({
       agentKey,
       mailStore: agentMail.mailStore,
@@ -209,18 +222,6 @@ export function startRuntimeInboxPollers(input: RuntimeInboxPollersInput): Runti
       settleAfterSubmitError: true,
       onDelivered: (message) => restartRecoveryMail?.delete(message.id),
     });
-
-    if (eventInbox) {
-      enqueuePendingRuntimeEventInbox({
-        agentKey,
-        eventInbox: eventInbox.eventInbox,
-        deliveredIds: deliveredEventInboxIds,
-        events,
-        runtimeLogPath,
-        submitPrompt: eventInbox.submitPrompt,
-        enqueue,
-      });
-    }
   };
 
   const handle = setIntervalImpl(tick, intervalMs);

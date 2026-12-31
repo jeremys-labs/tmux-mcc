@@ -25,6 +25,7 @@ import { createRuntimeTaskQueue } from './services/runtime-task-queue.js';
 import { parseRuntimeWrapperArgs } from './services/runtime-wrapper-args.js';
 import {
   claudeIdleGatePolicy,
+  ClaudeSteppedAsideError,
   createClaudeDelivery,
   createHumanEventAttemptGate,
   eventInboxOriginIsHuman,
@@ -224,7 +225,8 @@ async function deliverClaudePrompt(request: ClaudeDeliveryRequest): Promise<void
   try {
     await delivery.deliver(request);
   } catch (error) {
-    incident.failed(request.key, error);
+    // Making room for a person is not a fault.
+    if (!(error instanceof ClaudeSteppedAsideError)) incident.failed(request.key, error);
     throw error;
   }
   incident.delivered(request.key);
@@ -311,6 +313,7 @@ const pollers = startRuntimeInboxPollers({
         // Mail recovered after a restart had its turn already; it is brought back on purpose.
         ...(message.status === 'new' ? { sentAt: message.createdAt } : {}),
         bypassIdleGate: claudeIdleGatePolicy({ source: 'agent-mail' }),
+        shouldStepAside: taskQueue.personWaiting,
         onBeforeType: () => logRuntime(formatInjectionLog('mail', message.id, prompt)),
       });
       appendInjectionJournalEntry(contentRoot, agentKey, {
@@ -340,6 +343,7 @@ const pollers = startRuntimeInboxPollers({
         matches: matchesEvent(eventId),
         sentAt: event.receivedAt,
         bypassIdleGate,
+        ...(humanOrigin ? {} : { shouldStepAside: taskQueue.personWaiting }),
         onBeforeType: () => logRuntime(formatInjectionLog('event-inbox', event.id, prompt)),
       });
       appendInjectionJournalEntry(contentRoot, agentKey, {

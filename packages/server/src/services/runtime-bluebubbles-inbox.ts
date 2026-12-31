@@ -184,6 +184,7 @@ export function enqueuePendingRuntimeBlueBubblesInbox(input: EnqueuePendingRunti
         appendRuntimeLog(input.runtimeLogPath, `bluebubbles inject error ${entry.id}: ${String(error)}`);
       }
     }, {
+      personKey: `bluebubbles ${entry.id}`,
       onTimeout: () => {
         // Timed-out delivery never acked (cursor not advanced); release the id so it is retried.
         input.deliveredIds.delete(entry.id);

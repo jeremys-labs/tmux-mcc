@@ -9,6 +9,8 @@ import {
   type RuntimeEventEmitter,
 } from './runtime-events.js';
 import type { DeliveredIdSet } from './runtime-delivered-ids.js';
+import { eventInboxOriginIsHuman } from './runtime-claude-delivery.js';
+import type { EnqueueOptions } from './runtime-task-queue.js';
 
 export interface RuntimeEventInboxDeliveryInput {
   agentKey: string;
@@ -22,7 +24,7 @@ export interface RuntimeEventInboxDeliveryInput {
 export interface EnqueuePendingRuntimeEventInboxInput extends Omit<RuntimeEventInboxDeliveryInput, 'event'> {
   eventInbox: Pick<EventInboxStore, 'ackEvent' | 'listInbox'>;
   deliveredIds: DeliveredIdSet;
-  enqueue: (task: () => Promise<void>) => void;
+  enqueue: (task: () => Promise<void>, opts?: EnqueueOptions) => void;
 }
 
 function appendRuntimeLog(runtimeLogPath: string, line: string): void {
@@ -59,6 +61,6 @@ export function enqueuePendingRuntimeEventInbox(input: EnqueuePendingRuntimeEven
         input.deliveredIds.delete(eventId);
         appendRuntimeLog(input.runtimeLogPath, `event-inbox inject error ${event.id}: ${String(error)}`);
       }
-    });
+    }, eventInboxOriginIsHuman(event) ? { personKey: `event-inbox ${eventId}` } : undefined);
   }
 }
