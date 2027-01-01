@@ -1,10 +1,12 @@
+import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {
-  DAILY_LIMIT_USD, failedRuns, isOff, MAX_FAILED_RUNS, minute, spentToday, type Judged, type WaitingMessage,
+  DAILY_LIMIT_USD, failedRuns, isOff, MAX_FAILED_RUNS, minute, saveFacts, spentToday, type JobDependencies, type Judged, type WaitingMessage,
 } from './conversation-job.js';
 import { settleCopies, type SetCopy } from './conversation-copies.js';
 import { readAll, write } from './conversation-folder.js';
+import { redactString } from './open-brain-hook-helpers.js';
 
 /** What the subscribers logged about one of the person's messages. */
 export interface LogLine { ts: string | number; event: string; id?: string; channel?: string; reason?: string }
@@ -14,6 +16,9 @@ const RECEIVED = ['receipt_reacted', 'receipt_failed'];
 const RECORDED = 'conversation_recorded', LEFT_OUT = 'conversation_left_out', NOT_RECORDED = 'conversation_not_recorded';
 
 const SHOWN_MISSING = 10;
+
+/** What a person calls a fact that waits for a decision. One message can hold several, so its id won't do. */
+const nameOf = (item: Judged, fact: { text: string }) => createHash('sha256').update(`${item.key}\n${fact.text}`).digest('hex').slice(0, 8);
 
 /** The daily mail to Isla: whether every message arrived, what it cost, and what a person has to decide. */
 export function dailyReport(folder: string, log: LogLine[], now: Date): { subject: string; body: string; done: () => void } {
@@ -36,7 +41,7 @@ export function dailyReport(folder: string, log: LogLine[], now: Date): { subjec
   const setAside = waiting.filter((message) => failedRuns(folder, message.id) >= MAX_FAILED_RUNS).map((message) => message.id);
   const unsaved = open.filter((item) => item.ids.length < item.plan.save.length).length;
   const review = open.flatMap((item) => item.plan.review.map((fact) =>
-    `- ${item.owner}: ${fact.text}\n  Why: ${fact.reason}. Message ${fact.from.join(', ')}`));
+    `- ${nameOf(item, fact)}, ${item.owner}: ${fact.text}\n  Why: ${fact.reason}. Message ${fact.from.join(', ')}`));
   const oldest = waiting.length ? `, the oldest from ${minute(Math.min(...waiting.map((message) => message.at)))}` : '';
 
   const lastRunFile = path.join(folder, 'last-run');
@@ -56,7 +61,7 @@ export function dailyReport(folder: string, log: LogLine[], now: Date): { subjec
     `**Last run:** ${lastRun ? `${minute(Date.parse(lastRun.at) / 1000)}, ${[lastRun.stopped ?? 'finished', ...lastRun.errors].join('; ')}` : 'NONE YET'}.`,
     `**Spent today:** ${spent} of ${DAILY_LIMIT_USD * 100} cents.`,
     ...(setAside.length ? [`**Failed ${MAX_FAILED_RUNS} times and set aside:** ${setAside.join(', ')}`] : []),
-    ...(review.length ? ['', '**To decide:**', ...review] : []),
+    ...(review.length ? ['', '**To decide** (`keep ID ["better words"]` saves one; the rest needs nothing):', ...review] : []),
   ].join('\n');
 
   return {
@@ -85,9 +90,28 @@ export function listSaved(folder: string, since = ''): string {
       const state = !id ? 'NOT YET SAVED' : item.removed?.includes(id) ? 'REMOVED' : 'saved';
       return `- ${state}: ${fact.text} [from ${fact.from.map((from) => from.slice(0, 8)).join(', ')}; memory ${id ?? 'none'}]`;
     }),
-    ...item.plan.review.map((fact) => `- to decide: ${fact.text} (${fact.reason}) [from ${fact.from.map((from) => from.slice(0, 8)).join(', ')}]`),
+    ...item.plan.review.map((fact) => `- to decide, ${nameOf(item, fact)}: ${fact.text} (${fact.reason}) [from ${fact.from.map((from) => from.slice(0, 8)).join(', ')}]`),
     ...(item.plan.save.length + item.plan.review.length ? [] : ['- nothing kept']),
   ])].join('\n');
+}
+
+/**
+ * Saves a fact that waited for a decision, in better words if given. It joins the facts the job saves by itself,
+ * so list and remove know it, and the next run finishes a saving that fails here.
+ */
+export async function keepFact(folder: string, name: string, words: string | undefined, save: JobDependencies['save']): Promise<{ owner: string; text: string; id: string }> {
+  for (const item of readAll<Judged>(path.join(folder, 'judged'))) {
+    const fact = item.plan.review.find((held) => nameOf(item, held) === name);
+    if (!fact) continue;
+    const text = words === undefined ? fact.text : redactString(words.trim());
+    if (!text) throw new Error('The new words are empty.');
+    item.plan.review = item.plan.review.filter((held) => held !== fact);
+    item.plan.save.push({ text, from: fact.from, topic: 'kept by a person' });
+    write(path.join(folder, 'judged', `${item.key}.json`), item);
+    await saveFacts(item, { folder, save });
+    return { owner: item.owner, text, id: item.ids.at(-1)! };
+  }
+  throw new Error(`Nothing waits for a decision under ${name}. The command list shows what does.`);
 }
 
 /**
