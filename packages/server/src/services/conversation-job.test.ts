@@ -6,7 +6,7 @@ import path from 'path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { writeCopy, type SavedCopy } from './conversation-folder.js';
 import { conversationsOf, NoAnswer, runConversationJob, ServiceDown, spentToday, switchJob, type WaitingMessage } from './conversation-job.js';
-import { dailyReport, listSaved, removeSaved } from './conversation-report.js';
+import { dailyReport, keepFact, listSaved, removeSaved } from './conversation-report.js';
 
 let folder: string;
 beforeEach(() => { folder = fs.mkdtempSync(path.join(os.tmpdir(), 'conversations-')); fs.mkdirSync(path.join(folder, 'waiting')); });
@@ -148,7 +148,7 @@ it('lists each saved fact with its messages, and takes back one or all', async (
   expect(list).toContain('2 conversations, 2 facts saved');
   expect(list).toContain('> tea, Jeremy, 2026-12-31 07:00 ET: I like tea');
   expect(list).toContain('- saved: Jeremy likes tea [from tea; memory id-tea]');
-  expect(list).toContain('- to decide: Jeremy likes private');
+  expect(list).toMatch(/- to decide, \w{8}: Jeremy likes private/);
   expect(listSaved(folder, '2027-01-01')).toContain('0 conversations');
 
   const reject = vi.fn(async () => undefined), setCopy = async () => undefined;
@@ -506,4 +506,58 @@ it('taking back goes on after a failure, and repeating it finishes the rest', as
   expect(first.errors).toHaveLength(2);
   expect(await removeSaved(folder, 'all', reject, setCopy)).toEqual({ removed: 1, broughtBack: 1, errors: [] });
   expect(active()).toHaveLength(2);
+});
+
+const heldNames = () => [...listSaved(folder).matchAll(/- to decide, (\w{8}): /g)].map((match) => match[1]);
+
+it('a held fact that a person keeps is saved like any other, and its copy is hidden', async () => {
+  leave(message('tea'), message('private', { at: noon + 60 }));
+  ['tea', 'private'].forEach((id) => copyOf(id));
+  const { save, saved, setCopy, run } = setup();
+  await run();
+  const [name] = heldNames();
+  const report = dailyReport(folder, [], NOW);
+  expect(report.body).toContain(`- ${name}, eli: Jeremy likes private`);
+  report.done();
+  expect(await keepFact(folder, name, undefined, save)).toEqual({ owner: 'eli', text: 'Jeremy likes private', id: 'id-private' });
+  expect(saved.at(-1)).toMatchObject({ owner: 'eli', sourceRef: 'buzz-conversation:c1:private', content: expect.stringMatching(/^Jeremy likes private\n\(Jeremy to eli in Buzz, .*message private\)$/) });
+  expect(heldNames()).toEqual([]);
+  expect(listSaved(folder)).toContain('- saved: Jeremy likes private [from private; memory id-private]');
+  await expect(keepFact(folder, name, undefined, save)).rejects.toThrow('Nothing waits');
+  await run();
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(active()).toEqual([]);
+  expect(await removeSaved(folder, 'id-private', async () => undefined, setCopy)).toEqual({ removed: 1, broughtBack: 1, errors: [] });
+});
+
+it('of two held facts from one message, only the named one is saved, in the better words', async () => {
+  leave(message('tea'));
+  const { ask, save, run } = setup();
+  const fact = (text: string) => ({ text, from: [1], topic: 't', understood: true, lasting: true, anothers_wish: false, sensitive: true });
+  ask.mockImplementation(async (_model, question) => {
+    const { notes } = JSON.parse(question[1].content);
+    return { response: complete(notes
+      ? { checks: notes.map((note: { n: number }) => ({ fact: note.n, right: true, text: null, why: null })) }
+      : { facts: [fact('Jeremy likes green tea'), fact('Jeremy likes black tea')] }), cost: 0.004 };
+  });
+  await run();
+  const names = heldNames();
+  expect(new Set(names).size).toBe(2);
+  await expect(keepFact(folder, names[1], ' ', save)).rejects.toThrow('empty');
+  expect(heldNames()).toEqual(names);
+  await keepFact(folder, names[1], 'Jeremy drinks black tea', save);
+  expect(heldNames()).toEqual([names[0]]);
+  expect(listSaved(folder)).toContain('- saved: Jeremy drinks black tea');
+  expect(listSaved(folder)).not.toContain('Jeremy likes black tea');
+});
+
+it('when saving a kept fact fails, the next run finishes it', async () => {
+  leave(message('private'));
+  const { save, run } = setup();
+  await run();
+  save.mockRejectedValueOnce(new Error('memory is down'));
+  await expect(keepFact(folder, heldNames()[0], undefined, save)).rejects.toThrow('memory is down');
+  expect(listSaved(folder)).toContain('- NOT YET SAVED: Jeremy likes private');
+  expect(await run()).toMatchObject({ saved: 1, errors: [] });
+  expect(listSaved(folder)).toContain('- saved: Jeremy likes private');
 });

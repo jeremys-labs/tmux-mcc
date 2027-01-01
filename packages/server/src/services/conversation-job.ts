@@ -169,7 +169,7 @@ async function judge(conversation: Conversation, earlier: Judged[], dependencies
 }
 
 /** Saves what is left of a plan. Each fact carries the ids of the messages it rests on. */
-async function saveFacts(item: Judged, dependencies: JobDependencies): Promise<number> {
+export async function saveFacts(item: Judged, dependencies: Pick<JobDependencies, 'folder' | 'save'>): Promise<number> {
   const file = path.join(dependencies.folder, 'judged', `${item.key}.json`);
   let count = 0;
   while (item.ids.length < item.plan.save.length) {
